@@ -5,7 +5,7 @@
 관례는 배포 서버 `../deploy-server`(같은 Go, 표준 라이브러리 우선)와 맞춘다. Kotlin 시절 코드는 `archive/kotlin` 브랜치에 있다.
 
 ```
-./check.sh      # 커밋 전 점검: gofmt · vet · 테스트(모듈 경계 포함) · govulncheck · 다른 OS vet · 재현 빌드 · 훅 테스트
+./check.sh      # 커밋 전 점검: gofmt · vet · go mod tidy · 테스트(모듈 경계 포함) · govulncheck · 다른 OS vet · 재현 빌드 · 훅 테스트
 ./build.sh      # dist/ 에 플랫폼별 단일 실행 파일 + SHA256SUMS
 ```
 Claude Code 셸에는 `go` 가 PATH 에 없을 수 있다. `export PATH=/opt/homebrew/bin:$PATH` 로 쓴다.

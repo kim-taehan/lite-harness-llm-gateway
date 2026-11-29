@@ -1,9 +1,11 @@
 #!/bin/sh
-# 커밋·릴리스 전 점검을 한 번에 — 서식 · vet · 테스트(모듈 경계 포함) · 취약점(govulncheck) · 다른 OS vet · 재현 가능한 빌드.
+# 커밋·릴리스 전 점검을 한 번에 — 서식 · vet · 의존성 정리 · 테스트(모듈 경계 포함) · 취약점(govulncheck) · 다른 OS vet · 재현 가능한 빌드.
 # 하나라도 실패하면 멈춘다. deploy-server 의 check.sh 와 같은 순서다.
 set -eu
 echo "== 서식"; test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; echo "gofmt 필요" >&2; exit 1; }
 echo "== vet"; go vet ./...
+# go.mod·go.sum 이 코드가 실제로 가져오는 것과 같은지(시험 전용 의존성이 indirect 로 남는 등 어긋남을 막는다)
+echo "== 의존성 정리 (go mod tidy)"; go mod tidy -diff
 # 레이스 검출기는 cgo 가 필요하다. 실행 파일 빌드(build.sh)는 계속 CGO_ENABLED=0 이다
 echo "== 테스트 (레이스 검출)"; CGO_ENABLED=1 go test -race -count=1 ./...
 echo "== 취약점 (govulncheck)"; GOFLAGS=-mod=mod go run golang.org/x/vuln/cmd/govulncheck@latest ./...

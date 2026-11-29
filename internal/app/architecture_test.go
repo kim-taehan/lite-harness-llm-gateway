@@ -27,6 +27,41 @@ var allowedDeps = map[string][]string{
 	"app":       {"admin", "inference", "auth", "limits", "core"},
 }
 
+// 외부 모듈마다 가져올 수 있는 우리 모듈(설계 2장 "의존성"). 표준 라이브러리 우선이라, 새 외부 모듈은 설계 문서에 이유를 적고 여기에 더한다
+var allowedExternal = map[string][]string{
+	"github.com/jackc/pgx/v5":             {"core", "auth", "limits", "inference", "admin", "app"}, // 저장소마다 행 없음(ErrNoRows) 등을 쓴다
+	"github.com/redis/go-redis/v9":        {"limits"},                                              // CounterStore 의 Redis 구현
+	"github.com/alicebob/miniredis/v2":    {"limits"},                                              // Redis 구현 시험 전용
+	"github.com/prometheus/client_golang": {"app"},                                                 // /metrics
+}
+
+// TestExternalDependencies 는 외부 모듈을 표에 적은 우리 모듈에서만 가져오는지 본다
+func TestExternalDependencies(t *testing.T) {
+	for file, imports := range goImports(t, repoRoot(t)) {
+		from := moduleOf(file)
+		for _, imp := range imports {
+			if !strings.Contains(strings.Split(imp, "/")[0], ".") {
+				continue // 표준 라이브러리와 우리 모듈(llm-gateway/…)
+			}
+			allowed, known := externalOwners(imp)
+			if !known {
+				t.Errorf("%s: 설계 문서에 없는 외부 모듈 %s (설계 2장에 이유를 적고 allowedExternal 에 더한다)", file, imp)
+			} else if !slices.Contains(allowed, from) {
+				t.Errorf("%s: %s 는 %v 에서만 쓴다", file, imp, allowed)
+			}
+		}
+	}
+}
+
+func externalOwners(imp string) ([]string, bool) {
+	for module, owners := range allowedExternal {
+		if imp == module || strings.HasPrefix(imp, module+"/") {
+			return owners, true
+		}
+	}
+	return nil, false
+}
+
 var vagueNames = []string{"util", "utils", "common", "helper", "helpers", "manager", "managers", "misc", "shared"}
 
 func TestModuleBoundaries(t *testing.T) {
