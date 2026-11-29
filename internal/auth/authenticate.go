@@ -216,7 +216,8 @@ func (a *Authenticator) withLoginTeam(ctx context.Context, p Principal, userID, 
 
 // resolve 는 키와 그 소유자 역할·팀 차단 여부를 캐시나 DB 에서 읽는다
 func (a *Authenticator) resolve(ctx context.Context, token string) (resolvedKey, error) {
-	if r, ok := a.cache.entries.get(token); ok {
+	r, generation, ok := a.cache.lookup(token)
+	if ok {
 		return r, nil
 	}
 	key, err := a.keys.Find(ctx, token)
@@ -229,7 +230,7 @@ func (a *Authenticator) resolve(ctx context.Context, token string) (resolvedKey,
 	if err != nil {
 		return resolvedKey{}, err
 	}
-	r := resolvedKey{key: key}
+	r = resolvedKey{key: key}
 	if key.UserID != nil {
 		// litellm: 역할은 키 소유자의 사용자 행에서 온다. 행은 있는데 역할이 비면 internal_user, 행이 없으면 역할 없음
 		user, err := a.users.Find(ctx, *key.UserID)
@@ -259,7 +260,7 @@ func (a *Authenticator) resolve(ctx context.Context, token string) (resolvedKey,
 		r.projectModels = project.Models
 	}
 	if cacheable {
-		a.cache.entries.put(token, r)
+		a.cache.store(token, r, generation)
 	}
 	return r, nil
 }

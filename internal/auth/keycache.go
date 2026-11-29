@@ -25,62 +25,6 @@ func TokenOf(keyOrHash string) string {
 	return keyOrHash
 }
 
-// keyCache 는 검증한 키를 잠깐 기억해 요청마다 DB 를 읽지 않게 한다.
-// 키를 바꾸면(차단·삭제·수정) 그 자리에서 지우고, 다른 인스턴스에서 바뀐 것은 TTL 이 지나면 반영된다(설계 3.2).
-// 없는 키는 기억하지 않는다. 아무 문자열이나 보내 캐시를 채우는 것을 막기 위해서다
-type keyCache[V any] struct {
-	ttl     time.Duration
-	now     func() time.Time
-	mu      sync.Mutex
-	entries map[string]cacheEntry[V]
-}
-
-type cacheEntry[V any] struct {
-	value   V
-	expires time.Time
-}
-
-func newKeyCache[V any](ttl time.Duration, now func() time.Time) *keyCache[V] {
-	return &keyCache[V]{ttl: ttl, now: now, entries: map[string]cacheEntry[V]{}}
-}
-
-func (c *keyCache[V]) get(hash string) (V, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	entry, ok := c.entries[hash]
-	if !ok || !c.now().Before(entry.expires) {
-		delete(c.entries, hash)
-		var zero V
-		return zero, false
-	}
-	return entry.value, true
-}
-
-func (c *keyCache[V]) put(hash string, value V) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.entries[hash] = cacheEntry[V]{value: value, expires: c.now().Add(c.ttl)}
-}
-
-func (c *keyCache[V]) remove(hashes ...string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, h := range hashes {
-		delete(c.entries, h)
-	}
-}
-
-// removeWhere 는 조건에 맞는 항목을 지운다(예: 차단한 팀의 키 전부)
-func (c *keyCache[V]) removeWhere(match func(V) bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for h, entry := range c.entries {
-		if match(entry.value) {
-			delete(c.entries, h)
-		}
-	}
-}
-
 // resolvedKey 는 검증에 필요한 것을 한 번에 읽어 둔 키다. 만료는 시각이 지나면 바뀌므로 캐시하지 않고 매번 본다
 type resolvedKey struct {
 	key         Key
@@ -96,35 +40,83 @@ type resolvedKey struct {
 	organizationID string
 }
 
-// KeyCache 는 키 검증 결과 캐시다. 키·팀·사용자를 바꾸는 쪽이 그 자리에서 지운다
+// KeyCache 는 검증한 키를 잠깐 기억해 요청마다 DB 를 읽지 않게 한다. 키·팀·사용자를 바꾸는 쪽(차단·삭제·수정)이 그 자리에서 지우고,
+// 다른 인스턴스에서 바뀐 것은 TTL 이 지나면 반영된다(설계 3.2). 없는 키는 기억하지 않는다(아무 문자열이나 보내 캐시를 채우지 못하게).
+// 지울 때마다 세대를 올린다. DB 에서 옛 값을 읽는 사이 누가 지웠으면 그 옛 값을 다시 넣지 않기 위해서다(넣으면 차단한 키가 TTL 동안 통과한다)
 type KeyCache struct {
-	entries *keyCache[resolvedKey]
+	ttl time.Duration
+	now func() time.Time
+
+	mu         sync.Mutex
+	entries    map[string]cachedKey
+	generation uint64
+}
+
+type cachedKey struct {
+	value   resolvedKey
+	expires time.Time
 }
 
 // NewKeyCache 의 TTL 은 litellm 기본(DEFAULT_MANAGEMENT_OBJECT_IN_MEMORY_CACHE_TTL 60초)과 같게 쓴다
 func NewKeyCache(ttl time.Duration, now func() time.Time) *KeyCache {
-	return &KeyCache{entries: newKeyCache[resolvedKey](ttl, now)}
+	return &KeyCache{ttl: ttl, now: now, entries: map[string]cachedKey{}}
 }
 
-func (c *KeyCache) forget(tokens ...string) { c.entries.remove(tokens...) }
+// lookup 은 기억한 값이다. 없으면 지금 세대를 돌려주고, 부르는 쪽은 DB 에서 읽은 값을 그 세대로 store 한다
+func (c *KeyCache) lookup(token string) (resolvedKey, uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[token]
+	if !ok || !c.now().Before(entry.expires) {
+		delete(c.entries, token)
+		return resolvedKey{}, c.generation, false
+	}
+	return entry.value, c.generation, true
+}
+
+// store 는 lookup 이후 지운 일이 없을 때만 넣는다
+func (c *KeyCache) store(token string, value resolvedKey, generation uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if generation != c.generation {
+		return
+	}
+	c.entries[token] = cachedKey{value: value, expires: c.now().Add(c.ttl)}
+}
+
+// removeWhere 는 조건에 맞는 항목을 지우고 세대를 올린다
+func (c *KeyCache) removeWhere(match func(token string, r resolvedKey) bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation++
+	for token, entry := range c.entries {
+		if match(token, entry.value) {
+			delete(c.entries, token)
+		}
+	}
+}
+
+func (c *KeyCache) forget(tokens ...string) {
+	c.removeWhere(func(token string, _ resolvedKey) bool { return slices.Contains(tokens, token) })
+}
 
 // forgetTeam 은 팀을 막거나 지울 때 그 팀 키를 모두 지운다
 func (c *KeyCache) forgetTeam(teamIDs ...string) {
-	c.entries.removeWhere(func(r resolvedKey) bool {
+	c.removeWhere(func(_ string, r resolvedKey) bool {
 		return r.key.TeamID != nil && slices.Contains(teamIDs, *r.key.TeamID)
 	})
 }
 
 // forgetProject 는 프로젝트를 막거나 모델을 바꿀 때 그 프로젝트 키를 모두 지운다
 func (c *KeyCache) forgetProject(projectID string) {
-	c.entries.removeWhere(func(r resolvedKey) bool {
+	c.removeWhere(func(_ string, r resolvedKey) bool {
 		return r.key.ProjectID != nil && *r.key.ProjectID == projectID
 	})
 }
 
 // forgetUser 는 사용자 역할이 바뀌거나 지울 때 그 사용자 키를 모두 지운다
 func (c *KeyCache) forgetUser(userIDs ...string) {
-	c.entries.removeWhere(func(r resolvedKey) bool {
+	c.removeWhere(func(_ string, r resolvedKey) bool {
 		return r.key.UserID != nil && slices.Contains(userIDs, *r.key.UserID)
 	})
 }
