@@ -255,6 +255,14 @@ func TestRouterSettings_DashboardReadsAndSavesLikeLitellm(t *testing.T) {
 	if got := api.ok("GET", "/get/config/callbacks", nil)["router_settings"].(map[string]any)["num_retries"]; got != 1.0 {
 		t.Errorf("거절한 요청이 값을 바꿨다: %v", got)
 	}
+	// 두 설정을 함께 보내 한쪽이 틀리면 둘 다 바꾸지 않는다
+	if status, _ := api.do("POST", "/config/update", map[string]any{"general_settings": map[string]any{"store_prompts_in_spend_logs": true},
+		"router_settings": map[string]any{"num_retries": -1}}); status != 400 {
+		t.Errorf("한쪽이 틀린 묶음 = %d", status)
+	}
+	if field := bodyLoggingField(t, api); field["field_value"] != nil {
+		t.Errorf("되돌려야 할 본문 저장 설정이 바뀌었다: %v", field)
+	}
 	routerUpdate(t, api, map[string]any{"num_retries": nil})
 	if got := api.ok("GET", "/get/config/callbacks", nil)["router_settings"].(map[string]any)["num_retries"]; got != 2.0 {
 		t.Errorf("null 로 되돌린 값 = %v", got)

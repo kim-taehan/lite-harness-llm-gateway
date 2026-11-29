@@ -114,6 +114,13 @@ func (c *RouterConfig) Current(ctx context.Context) RouterSettings {
 	return settings
 }
 
+// Invalidate 는 캐시를 비워 다음 요청이 DB 에서 다시 읽게 한다(저장이 트랜잭션째 되돌려졌을 때)
+func (c *RouterConfig) Invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.nextRefresh = time.Time{}
+}
+
 // Stored 는 저장된 칸만이다(화면의 출처 표시용)
 func (c *RouterConfig) Stored(ctx context.Context) (map[string]any, error) {
 	return c.settings.Get(ctx, routerSettingName)

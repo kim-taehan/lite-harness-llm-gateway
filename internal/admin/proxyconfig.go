@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"net/http"
@@ -78,25 +79,35 @@ func (h *Handlers) updateConfig(w http.ResponseWriter, r *http.Request) {
 		validationError{{Type: "bool_type", Loc: []any{"body", "general_settings", limits.BodyLoggingField}, Msg: "Input should be a valid boolean", Input: value}}.write(w)
 		return
 	}
-	// 라우터 설정을 먼저 저장한다. 값 검사가 여기서 일어나므로, 틀리면 본문 저장 설정도 바꾸지 않은 채 끝난다
-	if len(routerUpdate) > 0 {
-		err := h.router.Update(r.Context(), routerUpdate)
-		switch {
-		case errors.Is(err, inference.ErrRouterSettingInvalid):
+	// 두 설정을 한 트랜잭션으로 저장한다(라우터 설정의 값 검사도 이 안에서 일어난다). 실패하면 둘 다 바뀌지 않는다.
+	// 저장 함수가 이 인스턴스의 캐시를 먼저 바꿔 두므로, 되돌려지면 캐시를 비워 DB 값을 다시 읽게 한다
+	err := h.db.InTx(r.Context(), func(ctx context.Context) error {
+		if len(routerUpdate) > 0 {
+			if err := h.router.Update(ctx, routerUpdate); err != nil {
+				return err
+			}
+		}
+		if bodyLogging {
+			return h.bodyLog.Set(ctx, enabled)
+		}
+		return nil
+	})
+	if err != nil {
+		h.router.Invalidate()
+		h.bodyLog.Invalidate()
+		if errors.Is(err, inference.ErrRouterSettingInvalid) {
 			detailError(http.StatusBadRequest, err.Error()).Write(w)
 			return
-		case err != nil:
-			h.internalError(w, r, err)
-			return
 		}
-		h.logger.Info("라우터 설정을 바꿨다", "fields", slices.Sorted(maps.Keys(routerUpdate)), "by", principal(r.Context()).UserID)
+		h.internalError(w, r, err)
+		return
+	}
+	by := principal(r.Context()).UserID
+	if len(routerUpdate) > 0 {
+		h.logger.Info("라우터 설정을 바꿨다", "fields", slices.Sorted(maps.Keys(routerUpdate)), "by", by)
 	}
 	if bodyLogging {
-		if err := h.bodyLog.Set(r.Context(), enabled); err != nil {
-			h.internalError(w, r, err)
-			return
-		}
-		h.logger.Info("요청·응답 본문 저장 설정을 바꿨다", "enabled", enabled, "by", principal(r.Context()).UserID)
+		h.logger.Info("요청·응답 본문 저장 설정을 바꿨다", "enabled", enabled, "by", by)
 	}
 	core.WriteJSON(w, http.StatusOK, row{"message": "Config updated successfully"})
 }

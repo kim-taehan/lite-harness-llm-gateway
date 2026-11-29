@@ -68,6 +68,13 @@ func (b *BodyLogging) Enabled(ctx context.Context) bool {
 	return b.enabled
 }
 
+// Invalidate 는 캐시를 비워 다음 요청이 DB 에서 다시 읽게 한다(저장이 트랜잭션째 되돌려졌을 때)
+func (b *BodyLogging) Invalidate() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.nextRefresh = time.Time{}
+}
+
 // Stored 는 저장된 값이다. 한 번도 정하지 않았거나 지웠으면 nil 이다(관리 화면은 이때 기본값 false 를 보인다)
 func (b *BodyLogging) Stored(ctx context.Context) (*bool, error) {
 	current, err := b.settings.Get(ctx, bodyLoggingSetting)
