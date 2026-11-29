@@ -98,7 +98,7 @@ func (r *UsageRecorder) Record(u UsageEvent)    // 채널에 넣고 바로 돌�
 // LlmProvider 인터페이스는 만들지 않는다. 패스스루 구조에서 SSE 를 이벤트 채널로 다시 직렬화하게 되어 과하다.
 // wire 형식이 다른 두 번째 프로바이더(OpenAI 호환이 아닌 것)가 생길 때 send 앞에 그 변환을 두는 인터페이스를 만든다
 //
-// 그리고 첫 청크 전 업스트림 실패 시 다른 배포로 1회 재시도하려면 relay 를 "send → 응답 쓰기" 두 단계로 나눠야 한다(뒤 단계)
+// 재시도·폴백은 relay 가 응답을 쓰기 전에 dispatch(failover.go)가 send 를 여러 번 부르는 것으로 한다(docs/failover.md)
 // 모델 그룹·배포 조회. admin 과 /v1/models 가 쓴다
 
 // core
@@ -152,7 +152,7 @@ k8s 의 `terminationGracePeriodSeconds` 는 2번 대기 시간보다 길게 잡�
 | 3 | 예산 확인: DB spend + `CounterStore` 누적분 < max_budget(키·팀) | 429 `budget_exceeded` |
 | 4 | 속도 제한: RPM·TPM(고정 윈도우, `CounterStore`), 배포별 동시성 제한(`CounterStore`) | 429 `rate_limit_exceeded` |
 | 5 | 배포 선택: model group 에서 가중 랜덤, `order` 우선순위, 쿨다운 중인 배포 제외 | 404 `model_not_found` |
-| 6 | 업스트림 전달(5장). 첫 청크 전 실패는 다른 배포로 1회 재시도, 이후는 재시도 없음 | 502/503/504 |
+| 6 | 업스트림 전달(5장). 첫 청크 전 실패는 재시도(기본 2회, 다른 배포 우선)·쿨다운·모델 폴백(`docs/failover.md`), 이후는 재시도 없음 | 업스트림 오류 / 503 / 429(모두 쿨다운) |
 | 7 | 응답 후 사용량을 채널에 넣는다 | 큐 초과 시 경고 후 버림 |
 
 타임아웃은 connect 5초 / read 300초(로컬 모델 생성은 느리다). 오류 모양은 4.3.
@@ -186,7 +186,7 @@ sequenceDiagram
 - 클라이언트가 끊으면 `r.Context()` 가 취소되고, 같은 ctx 로 만든 업스트림 요청(`http.NewRequestWithContext`)이 끊긴다. 업스트림 연결이 닫혀 Ollama 도 생성을 멈춘다
 - 정리는 `defer` 로 한다. 동시성 슬롯 반납과 부분 사용량 기록은 요청 ctx 가 이미 취소된 뒤에도 해야 하므로 `context.WithoutCancel(ctx)` 로 만든 ctx 로 한다(사용량 기록은 채널에 넣기만 하므로 ctx 가 필요 없다)
 - 부분 사용량: 업스트림 usage 청크를 받기 전에 끊겼으면 받은 청크로 추정하고 `usage_source=estimate` 로 남긴다. 상태는 499
-- 첫 청크 전 실패만 다른 배포로 1회 재시도한다. 첫 청크를 클라이언트에 보낸 뒤에는 재시도하지 않는다(응답이 섞인다)
+- 첫 청크 전 실패만 재시도·폴백한다(litellm 과 같은 규칙, 기본 2회, `docs/failover.md`). 첫 청크를 클라이언트에 보낸 뒤에는 재시도하지 않는다(응답이 섞인다)
 - 스트림 중간에 업스트림이 끊기면 OpenAI 형식 error 이벤트를 보내고 닫는다. `request_log` 상태는 error
 
 ### 4.3 오류 모델
@@ -209,7 +209,8 @@ OpenAI 오류 형식을 쓴다(litellm 과 같다). 모듈은 이름 붙은 오�
 
 성공 응답에는 한도가 있는 대상마다 litellm v3 리미터와 같은 `x-ratelimit-{api_key\|team\|user}-{limit\|remaining}-{requests\|tokens\|max_parallel_requests}` 헤더를 싣는다(스트림 포함, 헤더는 본문보다 먼저 나간다). 값은 검사 시점의 스냅샷이고 응답 뒤 토큰 정산은 반영하지 않는다. 한도가 없는 키의 응답에는 싣지 않는다.
 | 업스트림 5xx | 502 | `server_error` | `upstream_error` |
-| 업스트림 연결 실패·쿨다운으로 배포 없음 | 503 | `server_error` | `upstream_unavailable` |
+| 업스트림 연결 실패 | 503 | `server_error` | `upstream_unavailable` |
+| 배포가 모두 쿨다운 | 429 | `all_deployments_in_cooldown` | `no_deployments_available` (+`retry-after`, litellm 문구) |
 | 업스트림 타임아웃 | 504 | `server_error` | `upstream_timeout` |
 
 code 문자열은 litellm 이 실제로 내는 값과 맞춘다(계약 테스트로 확인, 다르면 litellm 쪽을 따른다).
