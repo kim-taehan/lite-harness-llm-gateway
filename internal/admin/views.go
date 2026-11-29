@@ -78,7 +78,7 @@ func membershipRow(m auth.TeamMember, p limits.Policy) row {
 		result["budget_id"], result["budget_source"] = target, "member"
 		result["litellm_budget_table"] = row{"budget_id": target, "soft_budget": p.SoftBudget, "max_budget": p.MaxBudget,
 			"max_parallel_requests": p.MaxParallelRequests, "tpm_limit": p.TPMLimit, "rpm_limit": p.RPMLimit, "model_max_budget": nil,
-			"budget_duration": p.BudgetDuration, "budget_reset_at": p.BudgetResetAt, "allowed_models": nil}
+			"budget_duration": p.BudgetDuration, "budget_reset_at": utc(p.BudgetResetAt), "allowed_models": nil}
 	}
 	return result
 }
