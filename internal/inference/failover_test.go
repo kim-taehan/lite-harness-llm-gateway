@@ -25,6 +25,7 @@ func TestNextAfter_ClassifiesLikeLitellm(t *testing.T) {
 		{attemptOutcome{status: 404}, 2, tryNextModel},
 		{attemptOutcome{status: 400}, 2, giveUp}, // 요청이 틀렸다. 다른 모델에도 같다
 		{attemptOutcome{status: 422}, 1, giveUp},
+		{attemptOutcome{internal: true}, 2, giveUp}, // 업스트림 키를 못 푼 것은 배포 탓이 아니다
 	} {
 		if got := nextAfter(c.outcome, c.group); got != c.want {
 			t.Errorf("%+v (배포 %d개) = %v, 기대 %v", c.outcome, c.group, got, c.want)

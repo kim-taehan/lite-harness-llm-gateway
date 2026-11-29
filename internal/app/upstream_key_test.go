@@ -143,8 +143,9 @@ func TestUpstreamKey_UnreadableKeyFailsOnlyInference(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if rec := chatWithMasterKey(h, "m1"); rec.Code == 200 {
-		t.Errorf("풀 수 없는 키인데 추론이 됐다")
+	// 설정 문제라 배포 탓으로 돌려 재시도·쿨다운하지 않고 바로 500 이다
+	if rec := chatWithMasterKey(h, "m1"); rec.Code != 500 || rec.Header().Get("x-litellm-attempted-retries") != "0" {
+		t.Errorf("풀 수 없는 키 = %d retries=%s %s", rec.Code, rec.Header().Get("x-litellm-attempted-retries"), rec.Body)
 	}
 	if len(seen.seen) != 0 {
 		t.Errorf("키를 못 풀었는데 업스트림이 호출됐다: %v", seen.seen)

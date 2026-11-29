@@ -139,6 +139,8 @@ func (h *Handlers) writeFailure(w http.ResponseWriter, x *exchange, f *upstreamF
 	switch {
 	case f.mock:
 		code = "mock_fallback"
+	case f.outcome.internal:
+		code = "internal_error"
 	case f.coolingFor > 0:
 		e.Type, code = "all_deployments_in_cooldown", "no_deployments_available"
 		e.Headers = map[string]string{"retry-after": strconv.Itoa(int(f.coolingFor))}
@@ -171,7 +173,7 @@ func requestUsageChunk(body map[string]any, api upstreamAPI, stream bool) (clien
 func (h *Handlers) send(ctx context.Context, d Deployment, path string, payload []byte) (*http.Response, error) {
 	key, err := h.deployments.upstreamKey(d)
 	if err != nil {
-		return nil, fmt.Errorf("배포 %s 의 업스트림 키: %w", d.ID, err)
+		return nil, fmt.Errorf("%w: 배포 %s: %w", errUpstreamKey, d.ID, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint(path), bytes.NewReader(payload))
 	if err != nil {

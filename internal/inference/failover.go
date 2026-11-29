@@ -3,6 +3,7 @@ package inference
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -35,6 +36,8 @@ const (
 // 404 는 다시 보내지 않는다. 그 밖의 4xx(잘못된 요청)는 litellm 은 폴백하지만 우리는 폴백하지 않는다(다른 모델에도 같은 요청이라 같은 이유로 실패한다)
 func nextAfter(o attemptOutcome, groupSize int) nextStep {
 	switch {
+	case o.internal:
+		return giveUp
 	case o.connError, o.status == 408, o.status == 409, o.status == 429, o.status >= 500:
 		return retrySameModel
 	case o.status == 401, o.status == 403:
@@ -125,13 +128,20 @@ func (h *Handlers) tryModel(ctx context.Context, req relayRequest, x *exchange, 
 			}
 			return nil, nil, ctx.Err()
 		}
-		h.cooldowns.record(d.ID, len(group), outcome, s)
+		if !outcome.internal {
+			h.cooldowns.record(d.ID, len(group), outcome, s)
+		}
 		if !outcome.failed() {
 			return resp, nil, nil
 		}
 		last = failureFrom(resp, outcome, model)
 		last.step = nextAfter(outcome, len(group))
-		h.logger.Warn("업스트림 호출 실패", "model", model, "deployment", d.ID, "status", outcome.status, "conn_error", outcome.connError, "attempt", attempt+1)
+		if outcome.internal {
+			h.logger.Error("업스트림에 보내기 전에 실패했다(배포 설정 확인)", "model", model, "deployment", d.ID, "err", outcome.err)
+		} else {
+			h.logger.Warn("업스트림 호출 실패", "model", model, "deployment", d.ID, "status", outcome.status, "conn_error", outcome.connError,
+				"err", outcome.err, "attempt", attempt+1)
+		}
 		if last.step != retrySameModel {
 			return nil, last, nil
 		}
@@ -145,14 +155,20 @@ func (h *Handlers) attempt(ctx context.Context, req relayRequest, d Deployment) 
 	req.body["model"] = d.UpstreamModel
 	payload, err := json.Marshal(req.body)
 	if err != nil {
-		return nil, attemptOutcome{connError: true}
+		return nil, attemptOutcome{internal: true, err: err}
 	}
 	resp, err := h.send(ctx, d, req.api.path, payload)
-	if err != nil {
-		return nil, attemptOutcome{connError: true}
+	switch {
+	case errors.Is(err, errUpstreamKey):
+		return nil, attemptOutcome{internal: true, err: err}
+	case err != nil:
+		return nil, attemptOutcome{connError: true, err: err}
 	}
 	return resp, attemptOutcome{status: resp.StatusCode}
 }
+
+// errUpstreamKey 는 배포에 저장한 업스트림 키를 풀지 못했다(마스터 키가 바뀌었거나 값이 깨졌다)
+var errUpstreamKey = errors.New("업스트림 키를 풀지 못했다")
 
 // failureFrom 은 실패한 응답의 본문을 읽고 닫는다
 func failureFrom(resp *http.Response, o attemptOutcome, model string) *upstreamFailure {
@@ -236,7 +252,7 @@ func deploymentsOf(active []Deployment, model string) []Deployment {
 // response 는 모든 시도가 실패했을 때 클라이언트에 줄 상태다. isUpstream 이면 업스트림 오류 본문을 그대로 주고, 아니면 게이트웨이가 문구를 만든다
 func (f *upstreamFailure) response() (status int, body []byte, isUpstream bool) {
 	switch {
-	case f.mock:
+	case f.mock, f.outcome.internal:
 		return http.StatusInternalServerError, nil, false
 	case f.coolingFor > 0:
 		return http.StatusTooManyRequests, nil, false
@@ -253,6 +269,8 @@ func (f *upstreamFailure) message() string {
 		return fmt.Sprintf("This is a mock exception for model=%s, to trigger a fallback. Fallbacks=%v", f.model, f.fallbacks)
 	case f.coolingFor > 0:
 		return fmt.Sprintf("No deployments available for selected model, Try again in %g seconds. All deployments for selected model are in cooldown. Passed model=%s.", f.coolingFor, f.model)
+	case f.outcome.internal:
+		return "Internal Server Error" // 원인(설정 문제)은 서버 로그에만 남긴다
 	}
 	return "Upstream unavailable for model=" + f.model + ". The model server did not respond."
 }

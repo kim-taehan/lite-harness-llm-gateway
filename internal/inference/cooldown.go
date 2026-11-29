@@ -20,9 +20,13 @@ const (
 type attemptOutcome struct {
 	status    int  // 업스트림 HTTP 상태. 연결하지 못했으면 0
 	connError bool // 연결·응답 헤더를 받지 못했다
+	// internal 은 보내기 전에 게이트웨이 쪽에서 실패했다(저장한 업스트림 키를 풀지 못함 등 설정 문제).
+	// 배포 탓이 아니라 다시 보내도 같으므로 재시도·쿨다운·폴백하지 않는다
+	internal bool
+	err      error // 연결 실패·내부 실패의 원인(로그용)
 }
 
-func (o attemptOutcome) failed() bool { return o.connError || o.status >= 400 }
+func (o attemptOutcome) failed() bool { return o.connError || o.internal || o.status >= 400 }
 
 type deploymentHealth struct {
 	minute    int64 // 아래 수를 세는 분(유닉스 분)
