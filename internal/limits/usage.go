@@ -36,6 +36,7 @@ type UsageEvent struct {
 	ErrorCode        string
 	LatencyMS        int
 	TTFTMS           *int
+	Body             *RequestBody // 본문 저장을 켰을 때만 있다(request_body 에 같은 배치로 쓴다)
 }
 
 // UsageOptions 는 배치 설정이다(설계 11.1 GATEWAY_USAGE_*)
@@ -157,6 +158,12 @@ func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
 			pgx.CopyFromRows(rows)); err != nil {
 			return fmt.Errorf("request_log: %w", err)
 		}
+		if bodies := bodyRows(batch); len(bodies) > 0 {
+			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"request_body"}, []string{"request_id", "messages", "response", "proxy_server_request"},
+				pgx.CopyFromRows(bodies)); err != nil {
+				return fmt.Errorf("request_body: %w", err)
+			}
+		}
 		for target, amount := range spend {
 			// 고객과 태그는 호출자가 요청에 적는 값이라, 등록한 것만 행을 만든다(아무 값이나 보내 행을 늘리지 못하게)
 			if _, err := q.Exec(ctx, `
@@ -180,6 +187,25 @@ func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
 		}
 		return nil
 	})
+}
+
+// bodyRows 는 본문이 있는 기록의 request_body 행이다. jsonb 칸은 문자열로 넘겨 COPY 가 JSON 으로 읽게 한다
+func bodyRows(batch []UsageEvent) [][]any {
+	var rows [][]any
+	for _, e := range batch {
+		if e.Body == nil {
+			continue
+		}
+		rows = append(rows, []any{e.RequestID, jsonOrEmpty(e.Body.Messages), jsonOrEmpty(e.Body.Response), jsonOrEmpty(e.Body.ProxyServerRequest)})
+	}
+	return rows
+}
+
+func jsonOrEmpty(raw []byte) string {
+	if len(raw) == 0 {
+		return "{}"
+	}
+	return string(raw)
 }
 
 func nullable(s string) *string {
