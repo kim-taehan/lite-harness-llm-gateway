@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -37,16 +38,44 @@ func ipKey(ip string) string          { return sha256Hex("ip|" + ip) }
 func (a *loginAttempts) blocked(login, ip string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.over(login, ip)
+}
+
+// over 는 창 안의 실패가 한도에 닿았는지다. 잠금을 잡은 채로 부른다
+func (a *loginAttempts) over(login, ip string) bool {
 	return len(a.recent(pairKey(login, ip))) >= maxFailedLogins || len(a.recent(ipKey(ip))) >= maxFailedLoginsPerIP
 }
 
-func (a *loginAttempts) fail(login, ip string) {
+// reserve 는 막히지 않았으면 실패를 미리 한 번 기록하고 그 시각을 돌려준다. 확인과 기록이 한 잠금 안이라,
+// 비밀번호 해시를 계산하는 동안 동시에 들어온 요청이 모두 "아직 안 막힘"을 보고 제한을 넘지 못한다
+func (a *loginAttempts) reserve(login, ip string) (time.Time, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.sweep()
-	for _, key := range []string{pairKey(login, ip), ipKey(ip)} {
-		a.failures[key] = append(a.recent(key), a.now())
+	if a.over(login, ip) {
+		return time.Time{}, false
 	}
+	return a.record(login, ip), true
+}
+
+// release 는 reserve 가 미리 남긴 실패 하나를 지운다(실패가 아니었을 때)
+func (a *loginAttempts) release(login, ip string, at time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, key := range []string{pairKey(login, ip), ipKey(ip)} {
+		if i := slices.Index(a.failures[key], at); i >= 0 {
+			a.failures[key] = slices.Delete(a.failures[key], i, i+1)
+		}
+	}
+}
+
+// record 는 실패 하나를 남긴다. 잠금을 잡은 채로 부른다
+func (a *loginAttempts) record(login, ip string) time.Time {
+	a.sweep()
+	at := a.now()
+	for _, key := range []string{pairKey(login, ip), ipKey(ip)} {
+		a.failures[key] = append(a.recent(key), at)
+	}
+	return at
 }
 
 // succeed 는 그 아이디·IP 의 실패만 지운다. IP 총량은 남겨 둬서, 자기 계정에 한 번 성공하고 다른 아이디를 계속 찔러 보는 것을 막는다
@@ -91,16 +120,19 @@ type passwordGate struct {
 	attempts *loginAttempts
 }
 
-// attempt 는 제한에 걸렸으면 verify 를 부르지 않고 ErrTooManyAttempts 를 돌려준다. verify 가 ErrBadCredentials 면 실패로 센다
+// attempt 는 제한에 걸렸으면 verify 를 부르지 않고 ErrTooManyAttempts 를 돌려준다. verify 전에 실패를 미리 세어 두고,
+// ErrBadCredentials 가 아니면 되돌린다(성공이면 그 아이디·IP 의 실패도 지운다)
 func (g passwordGate) attempt(login, ip string, verify func() (User, error)) (User, error) {
-	if g.attempts.blocked(login, ip) {
+	at, ok := g.attempts.reserve(login, ip)
+	if !ok {
 		return User{}, ErrTooManyAttempts
 	}
 	user, err := verify()
-	switch {
-	case errors.Is(err, ErrBadCredentials):
-		g.attempts.fail(login, ip)
-	case err == nil:
+	if errors.Is(err, ErrBadCredentials) {
+		return user, err
+	}
+	g.attempts.release(login, ip, at)
+	if err == nil {
 		g.attempts.succeed(login, ip)
 	}
 	return user, err
