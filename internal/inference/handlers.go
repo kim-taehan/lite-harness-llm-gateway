@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -21,12 +22,16 @@ type Handlers struct {
 	gate        *limits.Gate
 	guardrails  *Guardrails
 	bodyLog     *limits.BodyLogging // 요청·응답 본문을 저장할지(nil 이면 저장하지 않는다)
+	router      *RouterConfig       // 재시도·쿨다운·폴백 설정(nil 이면 litellm 기본값)
+	cooldowns   *Cooldowns          // 이 인스턴스의 배포 쿨다운
+	wait        func(context.Context, time.Duration) error
 	now         func() time.Time
 	logger      *slog.Logger
 }
 
-func NewHandlers(deployments *Deployments, upstream *http.Client, usage usageSink, gate *limits.Gate, guardrails *Guardrails, bodyLog *limits.BodyLogging, now func() time.Time, logger *slog.Logger) *Handlers {
-	return &Handlers{deployments: deployments, upstream: upstream, usage: usage, gate: gate, guardrails: guardrails, bodyLog: bodyLog, now: now, logger: logger}
+func NewHandlers(deployments *Deployments, upstream *http.Client, usage usageSink, gate *limits.Gate, guardrails *Guardrails, bodyLog *limits.BodyLogging, router *RouterConfig, now func() time.Time, logger *slog.Logger) *Handlers {
+	return &Handlers{deployments: deployments, upstream: upstream, usage: usage, gate: gate, guardrails: guardrails, bodyLog: bodyLog, router: router,
+		cooldowns: NewCooldowns(now), wait: waitFor, now: now, logger: logger}
 }
 
 // Routes 는 추론 라우트다. litellm 은 LLM API 라우트를 역할과 무관하게 연다(키만 맞으면). 모델 권한은 핸들러가 본다
@@ -76,26 +81,24 @@ func (h *Handlers) handle(w http.ResponseWriter, r *http.Request, api upstreamAP
 		denial.Write(w)
 		return
 	}
-	deployment, found := choose(active, model)
-	if !found {
+	if len(deploymentsOf(active, model)) == 0 {
 		// litellm 문구(proxy_server.py)
 		core.ProxyError{Status: 400, Type: "invalid_request_error", Param: "model",
 			Message: r.URL.Path + ": Invalid model name passed in model=" + model + ". Call `/v1/models` to view available models for your key."}.Write(w)
 		return
 	}
-	// 예산을 다 쓴 프로바이더의 배포는 후보에서 뺀다. 남는 배포가 없으면 거절한다
+	// 예산을 다 쓴 프로바이더의 배포는 후보에서 뺀다(폴백 모델의 배포도). 부른 모델에 남는 배포가 없으면 거절한다
 	exhausted, err := h.gate.ExhaustedProviders(r.Context())
 	if err != nil {
 		h.internalError(w, r, err)
 		return
 	}
-	if len(exhausted) > 0 {
-		if deployment, found = choose(withoutProviders(active, exhausted), model); !found {
-			providerBudgetExceeded(r.URL.Path, model, active, exhausted, h.now()).Write(w)
-			return
-		}
+	usable := withoutProviders(active, exhausted)
+	if len(deploymentsOf(usable, model)) == 0 {
+		providerBudgetExceeded(r.URL.Path, model, active, exhausted, h.now()).Write(w)
+		return
 	}
-	// 배포를 고른 뒤 한도를 본다. 동시성 한도가 배포 단위라 어느 배포인지 알아야 하기 때문이다(설계 4.1)
+	// 한도는 부른 모델 기준으로 한 번만 본다. 폴백 모델로 넘어가도 다시 보지 않는다(관리자가 정한 폴백이다)
 	permit, err := h.gate.Admit(r.Context(), limits.Subject{KeyToken: p.KeyToken, KeyAlias: p.KeyAlias, TeamID: p.TeamID, UserID: p.UserID, ProjectID: p.ProjectID, OrganizationID: p.OrganizationID,
 		EndUserID: endUserID(r, body), Tags: requestTags(r, body), Model: model})
 	var rejected core.ProxyError
@@ -118,9 +121,17 @@ func (h *Handlers) handle(w http.ResponseWriter, r *http.Request, api upstreamAP
 		h.guardrailRejected(w, err)
 		return
 	}
-	body["model"] = deployment.UpstreamModel
 	stream, _ := body["stream"].(bool)
-	h.relay(w, r, relayRequest{api: api, deployment: deployment, body: body, requested: model, stream: stream, permit: permit, guardrails: chosen})
+	disableFallbacks, mockFallbacks := takeFlag(body, "disable_fallbacks"), takeFlag(body, "mock_testing_fallbacks")
+	h.relay(w, r, relayRequest{api: api, body: body, requested: model, stream: stream, permit: permit, active: usable,
+		disableFallbacks: disableFallbacks, mockFallbacks: mockFallbacks, guardrails: chosen})
+}
+
+// takeFlag 는 본문의 게이트웨이용 참·거짓 칸을 읽고 지운다(업스트림에 보내지 않는다. litellm 도 꺼내 쓴다)
+func takeFlag(body map[string]any, name string) bool {
+	v, _ := body[name].(bool)
+	delete(body, name)
+	return v
 }
 
 // guardrailRejected 는 가드레일이 막은 요청에 litellm 과 같은 400 으로 답한다
@@ -132,19 +143,6 @@ func (h *Handlers) guardrailRejected(w http.ResponseWriter, err error) {
 	}
 	h.guardrails.blocked(blocked.Guardrail, blocked.Mode)
 	blocked.ProxyError().Write(w)
-}
-
-func choose(all []Deployment, model string) (Deployment, bool) {
-	var candidates []Deployment
-	for _, d := range all {
-		if d.ModelName == model {
-			candidates = append(candidates, d)
-		}
-	}
-	if len(candidates) == 0 {
-		return Deployment{}, false
-	}
-	return pick(candidates), true
 }
 
 func readJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, error) {

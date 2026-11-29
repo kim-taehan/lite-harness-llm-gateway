@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,16 +28,19 @@ type exchange struct {
 	requestID  string
 	started    time.Time
 	principal  auth.Principal
-	deployment Deployment
-	requested  string
-	firstToken *time.Time
-	chunks     int // 내용이 있는 청크 수. usage 를 받기 전에 끊기면 이것으로 어림한다
-	usage      *upstreamUsage
-	status     string
-	httpStatus int
-	errorCode  string
-	permit     *limits.Permit
-	capture    *bodyCapture // 본문 저장을 켰을 때만 있다
+	deployment Deployment // 마지막으로 보낸 배포(폴백했으면 폴백 모델의 배포)
+	model      string     // 실제로 처리한 모델. 폴백하지 않았으면 클라이언트가 부른 모델이다
+	// 재시도·폴백 횟수(litellm x-litellm-attempted-retries·fallbacks 헤더)
+	attemptedRetries   int
+	attemptedFallbacks int
+	firstToken         *time.Time
+	chunks             int // 내용이 있는 청크 수. usage 를 받기 전에 끊기면 이것으로 어림한다
+	usage              *upstreamUsage
+	status             string
+	httpStatus         int
+	errorCode          string
+	permit             *limits.Permit
+	capture            *bodyCapture // 본문 저장을 켰을 때만 있다
 }
 
 // upstreamUsage 는 두 모양을 함께 읽는다: Chat Completions·Embeddings(prompt/completion), Responses(input/output)
@@ -64,24 +68,28 @@ var (
 	apiEmbeddings = upstreamAPI{path: "embeddings"}
 )
 
-// relayRequest 는 중계할 요청 하나다. body["model"] 은 업스트림 모델 이름으로 바뀌어 있고, requested 는 클라이언트가 부른 이름이다
+// relayRequest 는 중계할 요청 하나다. requested 는 클라이언트가 부른 이름이고, body["model"] 은 보낼 때마다 그 배포의 업스트림 이름으로 바뀐다
 type relayRequest struct {
-	api        upstreamAPI
-	deployment Deployment
-	body       map[string]any
-	requested  string
-	stream     bool
-	permit     *limits.Permit
+	api       upstreamAPI
+	body      map[string]any
+	requested string
+	stream    bool
+	permit    *limits.Permit
+	// active 는 지금 쓸 수 있는 배포 전부다(예산을 다 쓴 프로바이더의 것은 뺐다). 폴백 모델의 배포도 여기서 고른다
+	active []Deployment
+	// 요청 본문의 disable_fallbacks·mock_testing_fallbacks(litellm 과 같은 이름)
+	disableFallbacks bool
+	mockFallbacks    bool
 	// guardrails 는 이 요청에 적용된 가드레일이다. 스트림이 아닌 응답은 이 가운데 post_call 로 검사한다(스트림은 검사하지 않는다)
 	guardrails []*Guardrail
 }
 
-// relay 는 업스트림에 보내고 응답을 그대로 흘려 준다. 클라이언트가 끊으면 r.Context() 가 취소되어 업스트림 요청도 끊긴다(설계 4.2).
-// 끝나면(끊겨도) 사용량을 기록한다
+// relay 는 업스트림에 보내고 응답을 그대로 흘려 준다. 실패하면 응답을 쓰기 전까지 다른 배포·폴백 모델로 다시 보낸다(failover.go).
+// 클라이언트가 끊으면 r.Context() 가 취소되어 업스트림 요청도 끊긴다(설계 4.2). 끝나면(끊겨도) 사용량을 기록한다
 func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayRequest) {
-	d, body, api, permit := req.deployment, req.body, req.api, req.permit
+	body, api, permit := req.body, req.api, req.permit
 	p, _ := auth.PrincipalFrom(r.Context())
-	x := &exchange{requestID: core.NewUUID(), started: h.now(), principal: p, deployment: d, requested: req.requested, status: "success", httpStatus: 200, permit: permit}
+	x := &exchange{requestID: core.NewUUID(), started: h.now(), principal: p, model: req.requested, status: "success", httpStatus: 200, permit: permit}
 	// litellm 과 같은 이름의 요청 ID 헤더(설계 11.3)
 	w.Header().Set("x-litellm-call-id", x.requestID)
 	for name, value := range permit.Headers() {
@@ -93,31 +101,53 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 		x.capture = newBodyCapture(api, body, req.requested) // usage 청크를 켜기 전, 클라이언트가 보낸 모습으로 뜬다
 	}
 	clientWantsUsage := requestUsageChunk(body, api, req.stream)
-	payload, err := json.Marshal(body)
-	if err != nil {
-		x.fail(500, "internal_error")
-		h.internalError(w, r, err)
+	resp, failure, err := h.dispatch(r.Context(), req, x)
+	w.Header().Set("x-litellm-attempted-retries", strconv.Itoa(x.attemptedRetries))
+	w.Header().Set("x-litellm-attempted-fallbacks", strconv.Itoa(x.attemptedFallbacks))
+	switch {
+	case err != nil:
+		x.cancel()
 		return
-	}
-	resp, err := h.send(r.Context(), d, api.path, payload)
-	if err != nil {
-		if r.Context().Err() != nil {
-			x.cancel()
-			return
-		}
-		h.logger.Warn("업스트림 연결 실패", "deployment", d.ID, "err", err)
-		x.fail(503, "upstream_unavailable")
-		core.ProxyError{Status: 503, Type: "server_error", Param: nil,
-			Message: "Upstream unavailable for model=" + req.requested + ". The model server did not respond."}.Write(w)
+	case failure != nil:
+		h.writeFailure(w, x, failure)
 		return
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 400 || !req.stream || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+	if !req.stream || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		h.relayWhole(w, resp, x, api, req.guardrails)
 		return
 	}
 	h.relayStream(w, r, resp, x, clientWantsUsage)
+}
+
+// writeFailure 는 모든 시도가 실패했을 때의 응답이다. 업스트림이 오류로 답했으면 그 본문을 그대로, 아니면 게이트웨이 문구로 답한다
+func (h *Handlers) writeFailure(w http.ResponseWriter, x *exchange, f *upstreamFailure) {
+	status, body, isUpstream := f.response()
+	if isUpstream {
+		x.fail(status, "upstream_error")
+		if x.capture != nil {
+			x.capture.setResponse(body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+		return
+	}
+	e := core.ProxyError{Status: status, Type: "server_error", Param: nil, Message: f.message()}
+	code := "upstream_unavailable"
+	switch {
+	case f.mock:
+		code = "mock_fallback"
+	case f.coolingFor > 0:
+		e.Type, code = "all_deployments_in_cooldown", "no_deployments_available"
+		e.Headers = map[string]string{"retry-after": strconv.Itoa(int(f.coolingFor))}
+	}
+	x.fail(status, code)
+	if x.capture != nil {
+		x.capture.setError(e)
+	}
+	e.Write(w)
 }
 
 // requestUsageChunk 는 스트림이면 업스트림이 마지막에 usage 청크를 주도록 켠다(body 를 고친다).
@@ -163,7 +193,7 @@ func (x *exchange) cancel() {
 	x.status, x.httpStatus = "cancelled", 499
 }
 
-// relayWhole 은 스트림이 아닌 응답이다. 성공이면 model 을 요청한 이름으로 되돌린다(설계 5장 1번)
+// relayWhole 은 성공한 스트림이 아닌 응답이다. model 을 처리한 모델 이름으로 되돌린다(설계 5장 1번)
 func (h *Handlers) relayWhole(w http.ResponseWriter, resp *http.Response, x *exchange, api upstreamAPI, guardrails []*Guardrail) {
 	data, err := io.ReadAll(resp.Body)
 	if err != nil {
@@ -171,32 +201,28 @@ func (h *Handlers) relayWhole(w http.ResponseWriter, resp *http.Response, x *exc
 		core.ProxyError{Status: 502, Type: "server_error", Message: "Upstream response could not be read."}.Write(w)
 		return
 	}
-	if resp.StatusCode >= 400 {
-		x.fail(resp.StatusCode, "upstream_error")
-	} else {
-		now := h.now()
-		x.firstToken = &now
-		var parsed struct {
-			Usage *upstreamUsage `json:"usage"`
-		}
-		if json.Unmarshal(data, &parsed) == nil {
-			x.usage = parsed.Usage
-		}
-		data = withModel(data, x.requested)
-		// 토큰은 이미 썼으므로 사용량은 그대로 남기고, 막힌 응답만 400 으로 바꿔 돌려준다
-		checked, err := applyToResponse(guardrails, data, api)
-		var blocked *BlockedError
-		if errors.As(err, &blocked) {
-			x.fail(400, "guardrail_blocked")
-			h.guardrails.blocked(blocked.Guardrail, blocked.Mode)
-			if x.capture != nil {
-				x.capture.setError(blocked.ProxyError())
-			}
-			blocked.ProxyError().Write(w)
-			return
-		}
-		data = checked
+	now := h.now()
+	x.firstToken = &now
+	var parsed struct {
+		Usage *upstreamUsage `json:"usage"`
 	}
+	if json.Unmarshal(data, &parsed) == nil {
+		x.usage = parsed.Usage
+	}
+	data = withModel(data, x.model)
+	// 토큰은 이미 썼으므로 사용량은 그대로 남기고, 막힌 응답만 400 으로 바꿔 돌려준다
+	checked, err := applyToResponse(guardrails, data, api)
+	var blocked *BlockedError
+	if errors.As(err, &blocked) {
+		x.fail(400, "guardrail_blocked")
+		h.guardrails.blocked(blocked.Guardrail, blocked.Mode)
+		if x.capture != nil {
+			x.capture.setError(blocked.ProxyError())
+		}
+		blocked.ProxyError().Write(w)
+		return
+	}
+	data = checked
 	if x.capture != nil {
 		x.capture.setResponse(data)
 	}
@@ -287,7 +313,7 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool) (
 			}
 		}
 	}
-	return append(append([]byte("data: "), withModel(payload, x.requested)...), '\n'), true
+	return append(append([]byte("data: "), withModel(payload, x.model)...), '\n'), true
 }
 
 // record 는 사용량을 채널에 넣는다. 끊긴 요청도 그때까지의 부분 사용량을 남긴다(설계 4.2)
@@ -297,7 +323,7 @@ func (h *Handlers) record(r *http.Request, x *exchange) {
 	}
 	event := limits.UsageEvent{
 		RequestID: x.requestID, CreatedAt: x.started, KeyToken: x.principal.KeyToken, UserID: x.principal.UserID, TeamID: x.principal.TeamID, ProjectID: x.principal.ProjectID, OrganizationID: x.principal.OrganizationID,
-		Model: x.requested, DeploymentID: x.deployment.ID, Provider: x.deployment.Provider, Status: x.status, HTTPStatus: x.httpStatus, ErrorCode: x.errorCode,
+		Model: x.model, DeploymentID: x.deployment.ID, Provider: x.deployment.Provider, Status: x.status, HTTPStatus: x.httpStatus, ErrorCode: x.errorCode,
 		LatencyMS: int(h.now().Sub(x.started).Milliseconds()),
 	}
 	if x.permit != nil {
@@ -315,7 +341,7 @@ func (h *Handlers) record(r *http.Request, x *exchange) {
 	}
 	event.Cost = cost(x.deployment, event.PromptTokens, event.CompletionTokens)
 	if x.capture != nil {
-		event.Body = x.capture.finish(x.requested)
+		event.Body = x.capture.finish(x.model)
 	}
 	// 요청이 끊긴 뒤에도 토큰은 정산해야 한다
 	x.permit.AddTokens(context.WithoutCancel(r.Context()), event.PromptTokens+event.CompletionTokens)
