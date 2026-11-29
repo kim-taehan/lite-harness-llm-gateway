@@ -108,6 +108,12 @@ func (f *cliFlows) sweep(now time.Time) {
 			delete(f.flows, id)
 		}
 	}
+	// 시작 기록도 창이 지난 IP 는 지운다. 두지 않으면 한 번 온 IP 마다 항목이 영원히 남는다
+	for ip, times := range f.starts {
+		if len(times) == 0 || now.Sub(times[len(times)-1]) >= cliStartWindow {
+			delete(f.starts, ip)
+		}
+	}
 }
 
 func newUserCode() string {

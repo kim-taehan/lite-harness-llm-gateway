@@ -20,15 +20,12 @@ func ParseTrustedProxies(list string) (TrustedProxies, error) {
 		if entry == "" {
 			continue
 		}
-		if prefix, err := netip.ParsePrefix(entry); err == nil {
-			proxies = append(proxies, prefix.Masked())
-			continue
-		}
-		addr, err := netip.ParseAddr(entry)
+		// IP 허용 목록과 같은 해석이다(IPv4 를 IPv6 모양으로 적은 주소도 같은 주소로 본다. contains 가 Unmap 해서 비교하기 때문이다)
+		prefix, err := parseIPEntry(entry)
 		if err != nil {
 			return nil, fmt.Errorf("GATEWAY_TRUSTED_PROXIES 의 %q 는 IP 도 CIDR 도 아니다", entry)
 		}
-		proxies = append(proxies, netip.PrefixFrom(addr, addr.BitLen()))
+		proxies = append(proxies, prefix)
 	}
 	return proxies, nil
 }

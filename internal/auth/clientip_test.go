@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func requestFrom(peer, forwardedFor string) *http.Request {
@@ -40,6 +41,29 @@ func TestClientIP_UsesForwardedForOnlyFromTrustedProxies(t *testing.T) {
 		if got := c.trusted.clientIP(requestFrom(c.peer, c.header)); got != c.want {
 			t.Errorf("%s: %q, 기대 %q", c.name, got, c.want)
 		}
+	}
+}
+
+// 앞단 주소를 IPv6 모양(::ffff:10.0.0.5)으로 적어도 같은 주소로 믿는다(IP 허용 목록과 같은 해석)
+func TestParseTrustedProxies_MappedIPv4MatchesThePlainAddress(t *testing.T) {
+	proxies, err := ParseTrustedProxies("::ffff:10.0.0.5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := proxies.clientIP(requestFrom("10.0.0.5:4000", "1.2.3.4")); got != "1.2.3.4" {
+		t.Errorf("앞단을 믿지 않았다: %q", got)
+	}
+}
+
+// CLI 로그인 시작 기록은 창이 지난 IP 를 지운다(한 번 온 IP 마다 영원히 남지 않게)
+func TestCLIFlows_StartRecordsOfIdleIPsAreSwept(t *testing.T) {
+	now := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	f := newCLIFlows(func() time.Time { return now })
+	f.start("ip-a")
+	now = now.Add(cliStartWindow)
+	f.start("ip-b")
+	if _, ok := f.starts["ip-a"]; ok || len(f.starts) != 1 {
+		t.Errorf("남은 시작 기록 = %v", f.starts)
 	}
 }
 
