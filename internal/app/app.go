@@ -419,11 +419,15 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		return fmt.Errorf("로그인 설정: %w", err)
 	}
 	lifecycle := &core.Lifecycle{}
+	// 요청 ctx 의 뿌리. 종료 대기를 넘기면 이것을 취소해 남은 요청(긴 스트림)을 끊는다(설계 3.3 정상 종료 2번)
+	requests, cancelRequests := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelRequests()
 	server := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           buildHandler(cfg, parts{lifecycle: lifecycle, db: db, id: id, login: login, usage: usage, counters: counters, logger: logger}),
 		ReadHeaderTimeout: 10 * time.Second,
 		// WriteTimeout 은 두지 않는다. LLM 스트림은 수 분 이어질 수 있다
+		BaseContext: func(net.Listener) context.Context { return requests },
 	}
 	listener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -460,9 +464,7 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	// 설계 3.3 정상 종료: liveness 를 먼저 내리고, 진행 중인 요청을 기다린 뒤 닫는다
 	lifecycle.BeginShutdown()
 	logger.Info("종료 시작", "drain_timeout", cfg.DrainTimeout.String())
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.DrainTimeout)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	if err := shutdown(server, cfg.DrainTimeout, cancelRequests, logger); err != nil {
 		return err
 	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
@@ -470,4 +472,23 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	}
 	logger.Info("종료")
 	return nil
+}
+
+// cancelGrace 는 남은 요청을 취소한 뒤 그 요청들이 부분 사용량을 남기고 끝나길 기다리는 시간이다
+const cancelGrace = 5 * time.Second
+
+// shutdown 은 진행 중인 요청을 drain 동안 기다리고, 넘으면 취소한 뒤 cancelGrace 만큼 더 기다린다(설계 3.3 정상 종료 2번).
+// 취소된 요청도 부분 사용량을 기록한다(relay 의 defer). 그래도 남은 요청이 있으면 오류다
+func shutdown(server *http.Server, drain time.Duration, cancelRequests context.CancelFunc, logger *slog.Logger) error {
+	drainCtx, cancel := context.WithTimeout(context.Background(), drain)
+	defer cancel()
+	err := server.Shutdown(drainCtx)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	logger.Warn("종료 대기 시간 안에 끝나지 않은 요청을 취소한다", "drain_timeout", drain.String())
+	cancelRequests()
+	graceCtx, cancelGraceCtx := context.WithTimeout(context.Background(), cancelGrace)
+	defer cancelGraceCtx()
+	return server.Shutdown(graceCtx)
 }

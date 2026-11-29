@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,7 +56,9 @@ type UsageRecorder struct {
 	opts    UsageOptions
 	events  chan UsageEvent
 	dropped atomic.Int64
-	once    sync.Once
+	// closing 은 Close 와 Record 를 가른다. 종료 대기를 넘겨 남은 요청이 닫힌 채널에 보내면 panic 이라 읽기 잠금 안에서만 보낸다
+	closing sync.RWMutex
+	closed  bool
 	done    chan struct{}
 }
 
@@ -62,8 +66,15 @@ func NewUsageRecorder(db *core.DB, logger *slog.Logger, opts UsageOptions) *Usag
 	return &UsageRecorder{db: db, logger: logger, opts: opts, events: make(chan UsageEvent, opts.QueueCapacity), done: make(chan struct{})}
 }
 
-// Record 는 채널에 넣고 바로 돌아온다
+// Record 는 채널에 넣고 바로 돌아온다. 닫힌 뒤(종료 대기를 넘긴 요청)에는 버리고 센다
 func (u *UsageRecorder) Record(e UsageEvent) {
+	u.closing.RLock()
+	defer u.closing.RUnlock()
+	if u.closed {
+		n := u.dropped.Add(1)
+		u.logger.Warn("종료한 뒤에 들어온 사용량을 버렸다", "request_id", e.RequestID, "dropped_total", n)
+		return
+	}
 	select {
 	case u.events <- e:
 	default:
@@ -113,7 +124,12 @@ func (u *UsageRecorder) Dropped() int64 { return u.dropped.Load() }
 
 // Close 는 새 기록을 받지 않고 남은 배치를 다 쓸 때까지 기다린다(설계 3.3 정상 종료 3번)
 func (u *UsageRecorder) Close() {
-	u.once.Do(func() { close(u.events) })
+	u.closing.Lock()
+	if !u.closed {
+		u.closed = true
+		close(u.events)
+	}
+	u.closing.Unlock()
 	<-u.done
 }
 
@@ -164,7 +180,9 @@ func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
 				return fmt.Errorf("request_body: %w", err)
 			}
 		}
-		for target, amount := range spend {
+		// 행은 늘 같은 순서(정렬한 키 순)로 갱신한다. 맵 순서대로 하면 두 인스턴스가 같은 행을 반대 순서로 잠가 교착이 나고 배치가 통째로 사라진다
+		for _, target := range slices.SortedFunc(maps.Keys(spend), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
+			amount := spend[target]
 			// 고객과 태그는 호출자가 요청에 적는 값이라, 등록한 것만 행을 만든다(아무 값이나 보내 행을 늘리지 못하게)
 			if _, err := q.Exec(ctx, `
 				INSERT INTO limit_policy (scope, target_id, spend)
@@ -178,7 +196,8 @@ func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
 			}
 		}
 		// 모델별 한도가 이미 있는 (대상, 모델)에만 더한다. 없으면 갱신되는 행이 없다
-		for target, amount := range modelSpend {
+		for _, target := range slices.SortedFunc(maps.Keys(modelSpend), func(a, b [3]string) int { return slices.Compare(a[:], b[:]) }) {
+			amount := modelSpend[target]
 			if _, err := q.Exec(ctx, `
 				UPDATE limit_model_policy SET spend = spend + $4, updated_at = now() WHERE scope = $1 AND target_id = $2 AND model = $3`,
 				target[0], target[1], target[2], amount); err != nil {
