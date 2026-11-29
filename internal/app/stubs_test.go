@@ -26,7 +26,6 @@ func TestStubs_CrashSensitiveShapes(t *testing.T) {
 		want         string
 	}{
 		{"GET", "/telemetry/settings", 200, `{"environment_variables":[],"vetoed":true,"groups":[],"available_destinations":[]}`},
-		{"GET", "/get/config/callbacks", 200, `{"callbacks":[],"available_callbacks":{},"alerts":[],"router_settings":{}}`},
 		{"GET", "/management/v1/budgets", 200, `{"data":[],"meta":{"total_count":0}}`},
 		{"GET", "/v1/mcp/server", 200, `[]`},
 		{"GET", "/v1/mcp/server/health?include_reachability=true", 200, `[]`},

@@ -180,7 +180,7 @@ func TestRequestBody_SettingIsAdminOnlyAndRejectsWhatWeDoNotSupport(t *testing.T
 	if rec := b.doJSON("POST", "/config/update", `{"general_settings":{"store_prompts_in_spend_logs":"yes"}}`, master); rec.Code != http.StatusUnprocessableEntity {
 		t.Errorf("참·거짓이 아닌 값 = %d %s", rec.Code, rec.Body)
 	}
-	if rec := b.doJSON("POST", "/config/update", `{"router_settings":{"num_retries":3}}`, master); rec.Code != http.StatusNotImplemented {
+	if rec := b.doJSON("POST", "/config/update", `{"litellm_settings":{"success_callback":["langfuse"]}}`, master); rec.Code != http.StatusNotImplemented {
 		t.Errorf("다른 설정 묶음 = %d %s", rec.Code, rec.Body)
 	}
 	var stored int

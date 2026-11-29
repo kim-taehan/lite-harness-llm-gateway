@@ -1,11 +1,14 @@
 package admin
 
 import (
+	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
 
 	"llm-gateway/internal/core"
+	"llm-gateway/internal/inference"
 	"llm-gateway/internal/limits"
 )
 
@@ -35,8 +38,9 @@ func (h *Handlers) configList(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, []row{field})
 }
 
-// updateConfig 는 POST /config/update 다. general_settings.store_prompts_in_spend_logs 만 바꿀 수 있다.
-// litellm 처럼 값이 null 인 칸은 보내지 않은 것으로 본다
+// updateConfig 는 POST /config/update 다. general_settings.store_prompts_in_spend_logs 와 router_settings 의 재시도·쿨다운·폴백 칸만 바꿀 수 있다.
+// litellm 처럼 general_settings 의 값이 null 인 칸은 보내지 않은 것으로 본다(router_settings 의 null 은 기본값으로 되돌린다).
+// 지원하지 않는 칸이 하나라도 있거나 값이 틀리면 아무것도 바꾸지 않는다
 func (h *Handlers) updateConfig(w http.ResponseWriter, r *http.Request) {
 	var req map[string]any
 	if _, ok := requestBody(w, r, &req); !ok {
@@ -44,7 +48,7 @@ func (h *Handlers) updateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	var unsupported []string
 	for section, value := range req {
-		if section != "general_settings" && !isEmptyConfigValue(value) {
+		if section != "general_settings" && section != "router_settings" && !isEmptyConfigValue(value) {
 			unsupported = append(unsupported, section)
 		}
 	}
@@ -54,27 +58,58 @@ func (h *Handlers) updateConfig(w http.ResponseWriter, r *http.Request) {
 			unsupported = append(unsupported, "general_settings."+field)
 		}
 	}
+	router, _ := req["router_settings"].(map[string]any)
+	routerUpdate, routerUnsupported := routerChanges(router)
+	unsupported = append(unsupported, routerUnsupported...)
 	if len(unsupported) > 0 {
 		slices.Sort(unsupported)
 		detailError(http.StatusNotImplemented, "Proxy config "+strings.Join(unsupported, ", ")+" is not supported by this gateway").Write(w)
 		return
 	}
-	value, present := general[limits.BodyLoggingField]
-	if !present || value == nil {
-		detailError(http.StatusBadRequest, "Nothing to update. Only general_settings."+limits.BodyLoggingField+" can be changed").Write(w)
+	value, bodyLogging := general[limits.BodyLoggingField]
+	bodyLogging = bodyLogging && value != nil
+	if !bodyLogging && len(routerUpdate) == 0 {
+		detailError(http.StatusBadRequest, "Nothing to update. Only general_settings."+limits.BodyLoggingField+" and router_settings "+
+			strings.Join(inference.RouterSettingKeys, ", ")+" can be changed").Write(w)
 		return
 	}
 	enabled, ok := value.(bool)
-	if !ok {
+	if bodyLogging && !ok {
 		validationError{{Type: "bool_type", Loc: []any{"body", "general_settings", limits.BodyLoggingField}, Msg: "Input should be a valid boolean", Input: value}}.write(w)
 		return
 	}
-	if err := h.bodyLog.Set(r.Context(), enabled); err != nil {
-		h.internalError(w, r, err)
-		return
+	// 라우터 설정을 먼저 저장한다. 값 검사가 여기서 일어나므로, 틀리면 본문 저장 설정도 바꾸지 않은 채 끝난다
+	if len(routerUpdate) > 0 {
+		err := h.router.Update(r.Context(), routerUpdate)
+		switch {
+		case errors.Is(err, inference.ErrRouterSettingInvalid):
+			detailError(http.StatusBadRequest, err.Error()).Write(w)
+			return
+		case err != nil:
+			h.internalError(w, r, err)
+			return
+		}
+		h.logger.Info("라우터 설정을 바꿨다", "fields", slices.Sorted(maps.Keys(routerUpdate)), "by", principal(r.Context()).UserID)
 	}
-	h.logger.Info("요청·응답 본문 저장 설정을 바꿨다", "enabled", enabled, "by", principal(r.Context()).UserID)
+	if bodyLogging {
+		if err := h.bodyLog.Set(r.Context(), enabled); err != nil {
+			h.internalError(w, r, err)
+			return
+		}
+		h.logger.Info("요청·응답 본문 저장 설정을 바꿨다", "enabled", enabled, "by", principal(r.Context()).UserID)
+	}
 	core.WriteJSON(w, http.StatusOK, row{"message": "Config updated successfully"})
+}
+
+// configUpdateTargets 는 /config/update 감사 기록의 대상이다. 바꾼 설정 묶음 이름(general_settings·router_settings)이다
+func configUpdateTargets(_ *http.Request, req map[string]any, _ map[string]any) []string {
+	var targets []string
+	for _, section := range []string{"general_settings", "router_settings"} {
+		if value, ok := req[section]; ok && !isEmptyConfigValue(value) {
+			targets = append(targets, section)
+		}
+	}
+	return targets
 }
 
 func isEmptyConfigValue(v any) bool {

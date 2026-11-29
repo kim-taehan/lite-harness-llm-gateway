@@ -311,7 +311,7 @@ func assemble(cfg Config, p parts, usage usageSink) modules {
 			p.login.Routes(),
 			inference.NewHandlers(deployments, upstreamClient(), usage, limits.NewGate(policies, counters, time.Now), guardrails, bodyLog, router, time.Now, logger).Routes(),
 			admin.NewHandlers(admin.Deps{DB: db, Teams: teams, Users: users, Keys: keys, Projects: auth.NewProjects(db, cache), Organizations: auth.NewOrganizations(db, cache), Policies: policies, Deployments: deployments, Guardrails: guardrails,
-				Usage: limits.NewUsageQuery(db), Settings: settings, IPAllow: ipAllow, BodyLogging: bodyLog, AuditChainKey: cfg.MasterKey.AuditChainKey(), Now: time.Now, Logger: logger}).Routes(),
+				Usage: limits.NewUsageQuery(db), Settings: settings, IPAllow: ipAllow, BodyLogging: bodyLog, Router: router, AuditChainKey: cfg.MasterKey.AuditChainKey(), Now: time.Now, Logger: logger}).Routes(),
 		),
 	}
 }

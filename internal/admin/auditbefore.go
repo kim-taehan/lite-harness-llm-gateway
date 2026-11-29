@@ -187,6 +187,8 @@ func (h *Handlers) configBefore(ctx context.Context, id string) (any, error) {
 			before[limits.BodyLoggingField] = *stored
 		}
 		return before, nil
+	case "router_settings":
+		return h.router.Stored(ctx)
 	}
 	policies, err := h.limits.Find(ctx, limits.ScopeProvider, []string{id})
 	if err != nil {

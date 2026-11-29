@@ -134,7 +134,6 @@ func stubs() []stub {
 		stubOK("GET /prompts/list", `{"prompts":[]}`),
 		stubNotFound(policies, "GET /policy/info/{policy_name}"),
 		stubOK("GET /policies/list", `{"policies":[]}`),
-		stubOK("GET /router/settings", `{"fields":[],"routing_strategy_descriptions":{}}`),
 		stubOK("GET /config/pass_through_endpoint", `{"endpoints":[]}`),
 		stubOK("GET /config/pass_through_endpoint/team/{team_id}", `{"endpoints":[]}`),
 		stubUnsupported("Pass-through endpoints", "POST /config/pass_through_endpoint"),
@@ -376,7 +375,6 @@ func stubs() []stub {
 
 		// logging-and-alerts: alerts 가 없으면 화면 전체가 깨진다
 		stubOK("GET /callbacks/configs", `[]`),
-		stubOK("GET /get/config/callbacks", `{"callbacks":[],"available_callbacks":{},"alerts":[],"router_settings":{},"active_alerting_destinations":[]}`),
 		stubUnsupported("Callbacks", "POST /config/callback/delete"),
 		stubOK("GET /alerting/settings", `[]`),
 		stubOK("GET /email/event_settings", `{"settings":[]}`),
