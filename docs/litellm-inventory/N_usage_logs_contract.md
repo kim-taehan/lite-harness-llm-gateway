@@ -556,7 +556,7 @@
 | `session_id` | 없음 | null. 그러면 `session_total_count=1` 이고, 세션 서랍과 `/spend/logs/session/ui` 는 불리지 않는다(RequestLogsPanel.tsx:167,256) |
 | `end_user`, `organization_id`, `requester_ip_address`, `agent_id`, `mcp_namespaced_tool_name` | 없음 | null |
 | `request_tags` | 없음 | `[]` |
-| `messages`, `response`, `proxy_server_request` (`/{request_id}`) | 없음 | `{"messages":{},"response":{},"proxy_server_request":{}}`. litellm 이 프롬프트를 저장하지 않을 때와 같은 모양이다(SME:3337-3351). 권한이 있고 행이 없으면 `null` |
+| `messages`, `response`, `proxy_server_request` (`/{request_id}`) | `request_body`(본문 저장을 켰을 때) | 저장한 본문. 없으면 `{"messages":{},"response":{},"proxy_server_request":{}}`(litellm 이 프롬프트를 저장하지 않을 때와 같은 모양, SME:3337-3351). 권한이 있고 행이 없으면 `null`. 저장 규칙은 `docs/security/request-body-logging.md` |
 | `metadata.litellm_overhead_time_ms`, `cost_breakdown`, `usage_object` 등 | 없음 | 넣지 않는다. 넣는다면 `litellm_overhead_time_ms` 는 숫자만 넣는다 |
 
 **필터와 정렬 대응** (§6.1)

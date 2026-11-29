@@ -314,7 +314,7 @@ type CounterStore interface {
 - `audit_log`: 관리 변경 기록(litellm 은 유료라 쓰지 않았지만 운영자에게 필요하다). 9장에 기록 범위
 - 키 재생성은 `api_key.token` 교체 + 옛 해시 유예 기간(`deprecated_api_key`: `token`, `active_token`, `revoke_at`, auth 소유)
 
-**넣지 않을 것**: MCP·에이전트·벡터·프롬프트·워크플로 같은 부가 기능 테이블 약 50개, 삭제 사본 테이블(soft delete 로 대체), 일별 롤업(처음에는 `request_log` GROUP BY. 느려지면 추가), 요청·응답 본문 컬럼(litellm 도 기본 꺼짐. 폐쇄망 감사에 본문이 필요하다고 정해지면 추가).
+**넣지 않을 것**: MCP·에이전트·벡터·프롬프트·워크플로 같은 부가 기능 테이블 약 50개, 삭제 사본 테이블(soft delete 로 대체), 일별 롤업(처음에는 `request_log` GROUP BY. 느려지면 추가), 요청·응답 본문 컬럼(litellm 도 기본 꺼짐). 본문은 2026-11-30 에 `request_log` 가 아닌 별도 표 `request_body` 로 넣었다(집계가 읽는 표를 무겁게 하지 않으려고, `docs/security/request-body-logging.md`).
 ### 8.1 테이블 (초안)
 
 | 테이블 | 소유 | 주요 컬럼 |
@@ -375,7 +375,7 @@ spend 는 `numeric` 으로 저장한다(litellm 은 Float). 스키마 변경은 
   - 로그의 키 별명·팀 이름은 요청 시점 값이 아니라 지금 값이다
   - 사용자 없는 키(서비스 계정)로 비관리자가 로그를 보면 litellm 은 전부 보여 주지만 우리는 아무것도 보여 주지 않는다
   - 클라이언트가 끊은 요청(취소)도 실패로 센다
-  - 본문·세션·태그·캐시·최종 사용자는 기록하지 않으므로 빈 값으로 내고, 그 값으로 거르면 빈 결과다
+  - 세션·태그·캐시·최종 사용자는 기록하지 않으므로 빈 값으로 내고, 그 값으로 거르면 빈 결과다. 본문은 저장을 켠 뒤의 요청만 로그 상세에 있다(`docs/security/request-body-logging.md`)
 - 비밀번호 정책(12자 이상, 대문자·소문자·숫자·특수 문자)은 litellm 과 같다. litellm 이 기본으로 켜는 유출 비밀번호 검사(haveibeenpwned 호출)는 폐쇄망이라 하지 않는다
 - 본인이 비밀번호를 바꾸면 그 사용자의 대시보드 세션이 지금 세션까지 모두 끊긴다(litellm 은 지금 세션은 남긴다). 세션을 DB 에 두지 않아 하나만 남길 수 없다
 - 관리자가 정한 비밀번호의 "다음 로그인 때 변경" 강제는 대시보드 세션에만 건다. 데스크탑 로그인은 막지 않는다
@@ -488,7 +488,7 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 litellm 과 같게 하기로 정리한 것(1장 원칙):
 - 내용 필터(`litellm_content_filter`)가 막으면 litellm 처럼 **HTTP 400**(`error.message` = "Content blocked: …", `provider_specific_fields` 에 패턴·가드레일 이름). 조사 문서의 "200 + `finish_reason=content_filter`" 는 litellm 의 passthrough 모드에서만 나오는 동작이라 따르지 않는다(2026-11-28 확인)
 - `/v1/models` 의 응답 형식과 클라이언트별 변형은 litellm 과 같게 한다
-- 요청·응답 본문 저장은 기본으로 끄고 설정으로 켤 수 있게 한다
+- 요청·응답 본문 저장은 기본으로 끄고 설정으로 켤 수 있게 한다(구현함 2026-11-30: litellm 과 같은 `store_prompts_in_spend_logs` 스위치를 대시보드 Logging Settings 에서 켠다. 저장하는 것은 가드레일이 가린 뒤의 요청과 클라이언트가 받은 응답이다)
 - Redis 장애 시: 기본은 인스턴스 자기 메모리 카운터로 이어서 처리하고 경고 로그를 남긴다. 설정(`fail_closed_rate_limit_enforcement` 와 같은 뜻)을 켜면 요청을 거부한다. Redis 호출은 서킷 브레이커로 감싼다(litellm `parallel_request_limiter_v3.py`, `dual_cache.py`)
 
 ## 14. 이전 저장소(`../gateway`, Python 쪽)에 별도로 남는 일
