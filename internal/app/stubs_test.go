@@ -39,7 +39,6 @@ func TestStubs_CrashSensitiveShapes(t *testing.T) {
 		{"GET", "/customer/list", 200, `[]`},
 		{"GET", "/global/spend/provider", 200, `[]`},
 		{"POST", "/global/spend/end_users", 200, `[]`},
-		{"GET", "/config/list?config_type=general_settings", 200, `[]`},
 		{"GET", "/alerting/settings", 200, `[]`},
 		{"GET", "/policy/templates", 200, `[]`},
 		{"GET", "/callbacks/configs", 200, `[]`},

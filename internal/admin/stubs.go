@@ -371,10 +371,8 @@ func stubs() []stub {
 		stubUnsupported("CyberArk", "POST /config_overrides/cyberark/test_connection"),
 		stubOK("GET /get/websearch_interception_settings", `{"values":{},"field_schema":{},"active_on_this_pod":true}`),
 		stubUnsupported("Web search interception", "PATCH /update/websearch_interception_settings"),
-		stubOK("GET /config/list", `[]`),
 		stubUnsupported("Proxy config", "POST /config/field/update"),
 		stubUnsupported("Proxy config", "POST /config/field/delete"),
-		stubUnsupported("Proxy config", "POST /config/update"),
 
 		// logging-and-alerts: alerts 가 없으면 화면 전체가 깨진다
 		stubOK("GET /callbacks/configs", `[]`),

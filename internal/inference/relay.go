@@ -36,6 +36,7 @@ type exchange struct {
 	httpStatus int
 	errorCode  string
 	permit     *limits.Permit
+	capture    *bodyCapture // 본문 저장을 켰을 때만 있다
 }
 
 // upstreamUsage 는 두 모양을 함께 읽는다: Chat Completions·Embeddings(prompt/completion), Responses(input/output)
@@ -88,6 +89,9 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 	}
 	defer func() { h.record(r, x) }()
 
+	if h.bodyLog.Enabled(r.Context()) {
+		x.capture = newBodyCapture(api, body, req.requested) // usage 청크를 켜기 전, 클라이언트가 보낸 모습으로 뜬다
+	}
 	clientWantsUsage := requestUsageChunk(body, api, req.stream)
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -185,10 +189,16 @@ func (h *Handlers) relayWhole(w http.ResponseWriter, resp *http.Response, x *exc
 		if errors.As(err, &blocked) {
 			x.fail(400, "guardrail_blocked")
 			h.guardrails.blocked(blocked.Guardrail, blocked.Mode)
+			if x.capture != nil {
+				x.capture.setError(blocked.ProxyError())
+			}
 			blocked.ProxyError().Write(w)
 			return
 		}
 		data = checked
+	}
+	if x.capture != nil {
+		x.capture.setResponse(data)
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
@@ -257,6 +267,9 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool) (
 		} `json:"response"` // Responses 의 response.completed 이벤트
 	}
 	if json.Unmarshal(payload, &chunk) == nil {
+		if x.capture != nil {
+			x.capture.addChunk(payload)
+		}
 		if chunk.Response != nil && chunk.Response.Usage != nil {
 			x.usage = chunk.Response.Usage
 		}
@@ -301,6 +314,9 @@ func (h *Handlers) record(r *http.Request, x *exchange) {
 		event.TTFTMS = &ms
 	}
 	event.Cost = cost(x.deployment, event.PromptTokens, event.CompletionTokens)
+	if x.capture != nil {
+		event.Body = x.capture.finish(x.requested)
+	}
 	// 요청이 끊긴 뒤에도 토큰은 정산해야 한다
 	x.permit.AddTokens(context.WithoutCancel(r.Context()), event.PromptTokens+event.CompletionTokens)
 	h.usage.Record(event)

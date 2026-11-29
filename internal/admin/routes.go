@@ -31,6 +31,7 @@ type Handlers struct {
 	usage       *limits.UsageQuery
 	settings    *core.Settings
 	ipAllow     *auth.IPAllowlist
+	bodyLog     *limits.BodyLogging
 	rows        rows
 	audit       *auditLog
 	denials     *deniedThrottle // 핸들러 안에서 거절한 요청을 같은 간격에 한 번만 남긴다
@@ -52,6 +53,8 @@ type Deps struct {
 	Usage         *limits.UsageQuery
 	Settings      *core.Settings
 	IPAllow       *auth.IPAllowlist
+	// BodyLogging 은 요청·응답 본문 저장 스위치다(Logging Settings 화면)
+	BodyLogging *limits.BodyLogging
 	// AuditChainKey 는 감사 기록 해시 체인의 키다(MasterKey.AuditChainKey)
 	AuditChainKey []byte
 	Now           func() time.Time
@@ -60,7 +63,7 @@ type Deps struct {
 
 func NewHandlers(d Deps) *Handlers {
 	return &Handlers{db: d.DB, teams: d.Teams, users: d.Users, keys: d.Keys, limits: d.Policies, customers: limits.NewCustomers(d.DB), tags: limits.NewTags(d.DB), projects: d.Projects, organizations: d.Organizations, deployments: d.Deployments, guardrails: d.Guardrails, usage: d.Usage,
-		settings: d.Settings, ipAllow: d.IPAllow, rows: rows{teams: d.Teams, users: d.Users, limits: d.Policies}, audit: &auditLog{db: d.DB, now: d.Now, chainKey: d.AuditChainKey}, denials: newDeniedThrottle(d.Now), now: d.Now, logger: d.Logger}
+		settings: d.Settings, ipAllow: d.IPAllow, bodyLog: d.BodyLogging, rows: rows{teams: d.Teams, users: d.Users, limits: d.Policies}, audit: &auditLog{db: d.DB, now: d.Now, chainKey: d.AuditChainKey}, denials: newDeniedThrottle(d.Now), now: d.Now, logger: d.Logger}
 }
 
 // 라우트 단계 권한은 litellm 표(docs/litellm-inventory/J_key_contract.md 6.2)를 따른다.
@@ -210,6 +213,8 @@ func (h *Handlers) Routes() []core.Route {
 		route(http.MethodGet, "/get/allowed_ips", adminOnly, h.getAllowedIPs),
 		route(http.MethodPost, "/add/allowed_ip", adminOnly, h.audited("updated", auditConfigTable, configTarget, h.addAllowedIP)),
 		route(http.MethodPost, "/delete/allowed_ip", adminOnly, h.audited("deleted", auditConfigTable, configTarget, h.deleteAllowedIP)),
+		route(http.MethodGet, "/config/list", auditViewer, h.configList),
+		route(http.MethodPost, "/config/update", adminOnly, h.audited("updated", auditConfigTable, configTarget, h.updateConfig)),
 		route(http.MethodGet, "/get/default_team_settings", adminOnly, h.getSettings(defaultTeamForm)),
 		route(http.MethodPatch, "/update/default_team_settings", adminOnly, h.audited("updated", auditConfigTable, fixedID(defaultTeamForm.name), h.updateSettings(defaultTeamForm))),
 		route(http.MethodGet, "/get/internal_user_settings", adminOnly, h.getSettings(internalUserForm)),

@@ -178,7 +178,15 @@ func (h *Handlers) configBefore(ctx context.Context, id string) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		return row{"allowed_ips": list}, nil
+		before := row{"allowed_ips": list}
+		stored, err := h.bodyLog.Stored(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if stored != nil {
+			before[limits.BodyLoggingField] = *stored
+		}
+		return before, nil
 	}
 	policies, err := h.limits.Find(ctx, limits.ScopeProvider, []string{id})
 	if err != nil {

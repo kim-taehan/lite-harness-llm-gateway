@@ -321,7 +321,8 @@ func logRow(l limits.LogRow, deployments map[string]inference.Deployment, keys m
 	return r
 }
 
-// spendLogDetail 은 GET /spend/logs/ui/{request_id} 다. 본문을 저장하지 않아 litellm 이 프롬프트를 저장하지 않을 때와 같은 빈 칸이다
+// spendLogDetail 은 GET /spend/logs/ui/{request_id} 다. 본문 저장을 켠 뒤의 요청이면 저장한 본문을, 아니면
+// litellm 이 프롬프트를 저장하지 않을 때와 같은 빈 칸을 준다. 볼 수 있는 범위는 로그 목록과 같다(관리자는 전부, 사용자는 자기 것)
 func (h *Handlers) spendLogDetail(w http.ResponseWriter, r *http.Request) {
 	ctx, p, id := r.Context(), principal(r.Context()), r.PathValue("request_id")
 	scope, err := h.logScope(ctx, p)
@@ -340,7 +341,16 @@ func (h *Handlers) spendLogDetail(w http.ResponseWriter, r *http.Request) {
 	case len(logs) == 0:
 		core.WriteJSON(w, http.StatusOK, nil)
 	default:
-		core.WriteJSON(w, http.StatusOK, row{"messages": row{}, "response": row{}, "proxy_server_request": row{}})
+		body, err := h.usage.RequestBody(ctx, id)
+		if err != nil {
+			h.internalError(w, r, err)
+			return
+		}
+		if body == nil {
+			core.WriteJSON(w, http.StatusOK, row{"messages": row{}, "response": row{}, "proxy_server_request": row{}})
+			return
+		}
+		core.WriteJSON(w, http.StatusOK, row{"messages": body.Messages, "response": body.Response, "proxy_server_request": body.ProxyServerRequest})
 	}
 }
 

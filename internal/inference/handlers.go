@@ -20,12 +20,13 @@ type Handlers struct {
 	usage       usageSink
 	gate        *limits.Gate
 	guardrails  *Guardrails
+	bodyLog     *limits.BodyLogging // 요청·응답 본문을 저장할지(nil 이면 저장하지 않는다)
 	now         func() time.Time
 	logger      *slog.Logger
 }
 
-func NewHandlers(deployments *Deployments, upstream *http.Client, usage usageSink, gate *limits.Gate, guardrails *Guardrails, now func() time.Time, logger *slog.Logger) *Handlers {
-	return &Handlers{deployments: deployments, upstream: upstream, usage: usage, gate: gate, guardrails: guardrails, now: now, logger: logger}
+func NewHandlers(deployments *Deployments, upstream *http.Client, usage usageSink, gate *limits.Gate, guardrails *Guardrails, bodyLog *limits.BodyLogging, now func() time.Time, logger *slog.Logger) *Handlers {
+	return &Handlers{deployments: deployments, upstream: upstream, usage: usage, gate: gate, guardrails: guardrails, bodyLog: bodyLog, now: now, logger: logger}
 }
 
 // Routes 는 추론 라우트다. litellm 은 LLM API 라우트를 역할과 무관하게 연다(키만 맞으면). 모델 권한은 핸들러가 본다
