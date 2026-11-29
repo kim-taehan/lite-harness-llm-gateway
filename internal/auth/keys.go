@@ -379,6 +379,38 @@ func (k *Keys) Page(ctx context.Context, q KeyQuery) (core.Page[Key], error) {
 	return core.Page[Key]{Items: items, Total: total}, err
 }
 
+// CountByUser 는 사용자별 키 수다(사용자 목록의 key_count). 키가 없는 사용자는 결과에 없다
+func (k *Keys) CountByUser(ctx context.Context, userIDs []string) (map[string]int, error) {
+	return k.countBy(ctx, "user_id", userIDs)
+}
+
+// CountByTeam 은 팀별 키 수다(팀 목록의 keys_count). 키가 없는 팀은 결과에 없다
+func (k *Keys) CountByTeam(ctx context.Context, teamIDs []string) (map[string]int, error) {
+	return k.countBy(ctx, "team_id", teamIDs)
+}
+
+// countBy 의 column 은 위 두 함수가 넘기는 상수뿐이다
+func (k *Keys) countBy(ctx context.Context, column string, ids []string) (map[string]int, error) {
+	counts := map[string]int{}
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	rows, err := k.db.Q(ctx).Query(ctx, "SELECT "+column+", count(*) FROM api_key WHERE "+column+" = ANY($1) GROUP BY "+column, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		counts[id] = n
+	}
+	return counts, rows.Err()
+}
+
 // PageDeleted 는 /key/list?status=deleted 다
 func (k *Keys) PageDeleted(ctx context.Context, q KeyQuery) (core.Page[DeletedKey], error) {
 	q.Status = ""

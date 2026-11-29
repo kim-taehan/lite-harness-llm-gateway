@@ -1,9 +1,11 @@
 package admin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"llm-gateway/internal/auth"
 	"llm-gateway/internal/core"
@@ -311,7 +313,24 @@ func (h *Handlers) userInfo(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row{"user_id": userID, "user_info": userRows[0], "keys": []any{}, "teams": teamRows})
+	keyRows, err := h.userKeys(ctx, userID)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, row{"user_id": userID, "user_info": userRows[0], "keys": keyRows, "teams": teamRows})
+}
+
+// maxUserInfoKeys 는 /user/info 에 싣는 키 수의 상한이다(litellm 은 전부 싣는다. 한 사람의 키가 이보다 많을 일은 드물다)
+const maxUserInfoKeys = 1000
+
+// userKeys 는 그 사용자의 키 행이다(키 목록 화면과 같은 모양)
+func (h *Handlers) userKeys(ctx context.Context, userID string) ([]row, error) {
+	page, err := h.keys.Page(ctx, auth.KeyQuery{UserID: &userID, Page: 1, PageSize: maxUserInfoKeys})
+	if err != nil {
+		return nil, err
+	}
+	return h.rows.keyRows(ctx, page.Items)
 }
 
 func (h *Handlers) adminUserInfo(w http.ResponseWriter, r *http.Request) {
@@ -339,7 +358,30 @@ func (h *Handlers) adminUserInfo(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row{"user_id": caller.UserID, "user_info": userInfo, "keys": []any{}, "teams": teamRows})
+	keyRows, err := h.userKeys(ctx, caller.UserID)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, row{"user_id": caller.UserID, "user_info": userInfo, "keys": keyRows, "teams": teamRows})
+}
+
+// usersBySpend 는 사용액이 있는 사용자를 사용액이 작은 순(같으면 id 순)으로 늘어놓은 것이다. 없는 사용자는 사용액 0 이다
+func (h *Handlers) usersBySpend(ctx context.Context) ([]string, error) {
+	policies, err := h.limits.FindAll(ctx, limits.ScopeUser)
+	if err != nil {
+		return nil, err
+	}
+	ranked := []string{}
+	for id, p := range policies {
+		if p.Spend > 0 {
+			ranked = append(ranked, id)
+		}
+	}
+	slices.SortFunc(ranked, func(a, b string) int {
+		return cmp.Or(cmp.Compare(policies[a].Spend, policies[b].Spend), cmp.Compare(a, b))
+	})
+	return ranked, nil
 }
 
 // userInfoV2 는 사용자 상세 화면의 본체다. 평면 객체이고 teams 는 id 배열이다
@@ -409,10 +451,16 @@ func (h *Handlers) listUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sortBy := r.URL.Query().Get("sort_by")
+	var ranked []string
 	switch sortBy {
 	case "", "user_id", "user_email", "created_at", "user_alias", "user_role":
 	case "spend":
-		// 사용량은 M3 전까지 모두 0 이라 spend 정렬은 기본 정렬과 같다. M3 에서 limits 값으로 정렬한다
+		// 사용액은 limits 의 표에 있어 사용자 쿼리가 직접 정렬할 수 없다. 사용액 순서를 만들어 넘긴다
+		var err error
+		if ranked, err = h.usersBySpend(r.Context()); err != nil {
+			h.internalError(w, r, err)
+			return
+		}
 		sortBy = ""
 	default:
 		detailError(400, "Invalid sort column. Must be one of: user_id, user_email, created_at, spend, user_alias, user_role").Write(w)
@@ -430,7 +478,7 @@ func (h *Handlers) listUsers(w http.ResponseWriter, r *http.Request) {
 	result, err := h.users.Page(r.Context(), auth.UserQuery{
 		Role: queryString(r, "role"), UserIDs: queryList(r, "user_ids"), SSOUserIDs: queryList(r, "sso_user_ids"),
 		UserEmailContains: queryString(r, "user_email"), Search: queryString(r, "search"), TeamID: queryString(r, "team"),
-		SortBy: sortBy, SortOrder: order, Page: page, PageSize: pageSize,
+		SortBy: sortBy, SortOrder: order, RankedIDs: ranked, Page: page, PageSize: pageSize,
 	})
 	if err != nil {
 		h.internalError(w, r, err)
@@ -441,8 +489,17 @@ func (h *Handlers) listUsers(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	for _, u := range userRows {
-		u["key_count"] = 0 // 키는 M2
+	ids := make([]string, len(result.Items))
+	for i, u := range result.Items {
+		ids[i] = u.UserID
+	}
+	keyCounts, err := h.keys.CountByUser(r.Context(), ids)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	for i, u := range userRows {
+		u["key_count"] = keyCounts[ids[i]]
 	}
 	core.WriteJSON(w, http.StatusOK, row{
 		"users": userRows, "total": result.Total, "page": page, "page_size": pageSize, "total_pages": totalPages(result.Total, pageSize),

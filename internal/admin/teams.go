@@ -685,9 +685,18 @@ func (h *Handlers) listTeamsV2(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
+	ids := make([]string, len(result.Items))
+	for i, t := range result.Items {
+		ids[i] = t.TeamID
+	}
+	keyCounts, err := h.keys.CountByTeam(r.Context(), ids)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
 	for i, t := range result.Items {
 		teamRows[i]["members_count"] = len(members[t.TeamID])
-		teamRows[i]["keys_count"] = 0
+		teamRows[i]["keys_count"] = keyCounts[t.TeamID]
 		for _, k := range []string{"access_group_models", "access_group_mcp_server_ids", "access_group_agent_ids", "access_group_skill_names"} {
 			teamRows[i][k] = nil
 		}
