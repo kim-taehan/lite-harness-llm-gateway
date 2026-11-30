@@ -203,7 +203,7 @@ func (a *Authenticator) withLoginTeam(ctx context.Context, p Principal, userID, 
 	if terr != nil {
 		return Principal{}, fmt.Errorf("로그인 키 팀 조회: %w", terr)
 	}
-	if err != nil || !containsString(teamIDs[userID], teamID) {
+	if err != nil || !slices.Contains(teamIDs[userID], teamID) {
 		return Principal{}, core.ProxyError{Status: 403, Type: "auth_error", Param: "None",
 			Message: "Team '" + teamID + "' is not in your team memberships."}
 	}

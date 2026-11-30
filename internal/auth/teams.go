@@ -41,10 +41,7 @@ func (t *Teams) Create(ctx context.Context, input NewTeam, creatorUserID string)
 	}
 	var created Team
 	err := t.db.InTx(ctx, func(ctx context.Context) error {
-		models := input.Models
-		if models == nil {
-			models = []string{}
-		}
+		models := orEmpty(input.Models)
 		tag, err := t.db.Q(ctx).Exec(ctx, `
 			INSERT INTO team (team_id, team_alias, models, metadata, blocked, organization_id) VALUES ($1, $2, $3, $4, $5, $6)
 			ON CONFLICT (team_id) DO NOTHING`, teamID, input.TeamAlias, models, input.Metadata, input.Blocked, input.OrganizationID)
@@ -84,10 +81,7 @@ func withCreator(roster []MemberRef, creatorUserID string) []MemberRef {
 // Find 는 팀 하나다. 없으면 ErrTeamNotFound
 func (t *Teams) Find(ctx context.Context, teamID string) (Team, error) {
 	team, err := scanTeam(t.db.Q(ctx).QueryRow(ctx, "SELECT "+teamColumns+" FROM team WHERE team_id = $1", teamID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Team{}, ErrTeamNotFound
-	}
-	return team, err
+	return team, notFoundAs(err, ErrTeamNotFound)
 }
 
 func (t *Teams) FindAll(ctx context.Context, teamIDs []string) ([]Team, error) {
@@ -176,9 +170,7 @@ func (t *Teams) Update(ctx context.Context, teamID string, patch TeamPatch) (Tea
 	}
 	sql := "UPDATE team SET " + set.Assignments() + " WHERE team_id = $1 RETURNING " + teamColumns
 	team, err := scanTeam(t.db.Q(ctx).QueryRow(ctx, sql, set.Args...))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Team{}, ErrTeamNotFound
-	}
+	err = notFoundAs(err, ErrTeamNotFound)
 	if err == nil && (patch.Blocked.Set || patch.Models.Set || patch.OrganizationID.Set || patch.Metadata.Set) {
 		// 막힌 팀의 키는 바로 401 이어야 하고(litellm 도 차단 직후 캐시를 지운다), 팀 허용 모델·조직·가드레일 설정도 키 검증에 쓰인다
 		t.cache.forgetTeam(teamID)
@@ -335,11 +327,7 @@ func (t *Teams) ListByAlias(ctx context.Context, memberUserID *string) ([]Team, 
 }
 
 func (t *Teams) list(ctx context.Context, sql string, args ...any) ([]Team, error) {
-	rows, err := t.db.Q(ctx).Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Team, error) { return scanTeam(row) })
+	return queryRows(ctx, t.db, scanTeam, sql, args...)
 }
 
 func (t *Teams) addMember(ctx context.Context, teamID, userID string, role TeamRole) error {

@@ -55,14 +55,13 @@ var (
 	ErrNotOrgMember         = errors.New("조직 구성원이 아니다")
 )
 
-// Organizations 는 조직 저장소다. 조직을 바꾸면 그 조직 팀 키의 검증 캐시를 지운다(조직 한도가 키 검증과 함께 읽히므로)
+// Organizations 는 조직 저장소다. 키 검증 캐시는 조직 id 만 들고 있어(조직 한도는 limits 가 요청마다 읽는다) 조직을 바꿔도 지울 것이 없다
 type Organizations struct {
-	db    *core.DB
-	cache *KeyCache
+	db *core.DB
 }
 
-func NewOrganizations(db *core.DB, cache *KeyCache) *Organizations {
-	return &Organizations{db: db, cache: cache}
+func NewOrganizations(db *core.DB) *Organizations {
+	return &Organizations{db: db}
 }
 
 const organizationColumns = "organization_id, organization_alias, models, metadata, created_by, updated_by, created_at, updated_at"
@@ -74,23 +73,17 @@ func scanOrganization(row pgx.Row) (Organization, error) {
 }
 
 func (s *Organizations) Create(ctx context.Context, n NewOrganization) (Organization, error) {
-	models := n.Models
-	if models == nil {
-		models = []string{}
-	}
+	models := orEmpty(n.Models)
 	return scanOrganization(s.db.Q(ctx).QueryRow(ctx, `
 		INSERT INTO organization (organization_id, organization_alias, models, metadata, created_by, updated_by)
 		VALUES ($1, $2, $3, $4, $5, $5) RETURNING `+organizationColumns,
-		core.NewUUID(), n.OrganizationAlias, models, orEmptyMap(n.Metadata), nullableString(n.CreatedBy)))
+		core.NewUUID(), n.OrganizationAlias, models, orEmptyMap(n.Metadata), nullIfEmpty(n.CreatedBy)))
 }
 
 // Find 는 조직 하나다. 없으면 ErrOrganizationNotFound
 func (s *Organizations) Find(ctx context.Context, id string) (Organization, error) {
 	o, err := scanOrganization(s.db.Q(ctx).QueryRow(ctx, "SELECT "+organizationColumns+" FROM organization WHERE organization_id = $1", id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Organization{}, ErrOrganizationNotFound
-	}
-	return o, err
+	return o, notFoundAs(err, ErrOrganizationNotFound)
 }
 
 // List 는 조직들이다(만든 순서). 별칭·id 로 거를 수 있다(없으면 전부)
@@ -102,26 +95,13 @@ func (s *Organizations) List(ctx context.Context, id, alias *string) ([]Organiza
 	if alias != nil {
 		lq.Where("organization_alias ILIKE ?", core.LikeContains(*alias))
 	}
-	rows, err := s.db.Q(ctx).Query(ctx, "SELECT "+organizationColumns+" FROM organization "+lq.Clause()+" ORDER BY created_at, organization_id", lq.Args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []Organization
-	for rows.Next() {
-		o, err := scanOrganization(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, o)
-	}
-	return result, rows.Err()
+	return queryRows(ctx, s.db, scanOrganization, "SELECT "+organizationColumns+" FROM organization "+lq.Clause()+" ORDER BY created_at, organization_id", lq.Args...)
 }
 
 // Update 는 보낸 필드만 바꾼다. 없으면 ErrOrganizationNotFound
 func (s *Organizations) Update(ctx context.Context, id string, patch OrganizationPatch) (Organization, error) {
 	set := core.NewUpdateSet(id)
-	set.Set("updated_by", nullableString(patch.UpdatedBy))
+	set.Set("updated_by", nullIfEmpty(patch.UpdatedBy))
 	if patch.OrganizationAlias != nil {
 		set.Set("organization_alias", *patch.OrganizationAlias)
 	}
@@ -132,10 +112,7 @@ func (s *Organizations) Update(ctx context.Context, id string, patch Organizatio
 		set.Set("metadata", orEmptyMap(patch.Metadata.Or(nil)))
 	}
 	o, err := scanOrganization(s.db.Q(ctx).QueryRow(ctx, "UPDATE organization SET "+set.Assignments()+" WHERE organization_id = $1 RETURNING "+organizationColumns, set.Args...))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Organization{}, ErrOrganizationNotFound
-	}
-	return o, err
+	return o, notFoundAs(err, ErrOrganizationNotFound)
 }
 
 // Delete 는 조직을 지운다. 팀이 남아 있으면 ErrOrganizationHasTeams 이고 아무것도 지우지 않는다. 지운 id 를 돌려준다

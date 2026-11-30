@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -392,7 +393,7 @@ func chooseLoginTeam(w http.ResponseWriter, session *cliSession, teamIDs []strin
 		return "", false
 	case requested == "" && len(session.Teams) == 1:
 		return teamIDs[0], true
-	case requested != "" && !containsString(teamIDs, requested):
+	case requested != "" && !slices.Contains(teamIDs, requested):
 		detail(w, http.StatusForbidden, "User does not belong to team: "+requested+". Available teams: "+pyStringList(teamIDs))
 		return "", false
 	}
@@ -417,15 +418,6 @@ func (l *Login) flowExists(w http.ResponseWriter, loginID string) bool {
 func flowNotFound(w http.ResponseWriter) {
 	detail(w, http.StatusBadRequest, "CLI login session not found or expired. Run `lite login` again. If this happens immediately after starting a login, "+
 		"the proxy is likely running multiple replicas without a shared cache; configure a Redis cache so every replica can see the login session.")
-}
-
-func containsString(list []string, v string) bool {
-	for _, s := range list {
-		if s == v {
-			return true
-		}
-	}
-	return false
 }
 
 func pyStringList(items []string) string {

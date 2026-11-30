@@ -122,6 +122,19 @@ func NewKeys(db *core.DB, cache *KeyCache) *Keys { return &Keys{db: db, cache: c
 
 const keyColumns = "token, key_name, key_alias, user_id, team_id, models, metadata, key_type, allowed_routes, blocked, expires, created_by, updated_by, created_at, updated_at, project_id"
 
+// 지운 키 사본(deleted_api_key)은 키 열에 지운 때·지운 사람을 더한 모양이다. archiveKeyInto 뒤에 지운 사람 인자와 FROM 절을 붙인다
+const (
+	deletedKeyColumns = keyColumns + ", deleted_at, deleted_by"
+	archiveKeyInto    = "INSERT INTO deleted_api_key (id, " + keyColumns + ", deleted_by) SELECT gen_random_uuid()::text, " + keyColumns + ", "
+)
+
+func scanDeletedKey(row pgx.Row) (DeletedKey, error) {
+	var d DeletedKey
+	err := row.Scan(&d.Token, &d.KeyName, &d.KeyAlias, &d.UserID, &d.TeamID, &d.Models, &d.Metadata, &d.KeyType, &d.AllowedRoutes,
+		&d.Blocked, &d.Expires, &d.CreatedBy, &d.UpdatedBy, &d.CreatedAt, &d.UpdatedAt, &d.ProjectID, &d.DeletedAt, &d.DeletedBy)
+	return d, err
+}
+
 func scanKey(row pgx.Row) (Key, error) {
 	var k Key
 	err := row.Scan(&k.Token, &k.KeyName, &k.KeyAlias, &k.UserID, &k.TeamID, &k.Models, &k.Metadata, &k.KeyType,
@@ -179,19 +192,13 @@ func (k *Keys) Generate(ctx context.Context, input NewKey) (string, Key, error) 
 // Find 는 해시로 키를 찾는다. 없으면 ErrKeyNotFound
 func (k *Keys) Find(ctx context.Context, token string) (Key, error) {
 	key, err := scanKey(k.db.Q(ctx).QueryRow(ctx, "SELECT "+keyColumns+" FROM api_key WHERE token = $1", token))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Key{}, ErrKeyNotFound
-	}
-	return key, err
+	return key, notFoundAs(err, ErrKeyNotFound)
 }
 
 // FindByAlias 는 alias 로 찾는다. alias 는 DB 에서 고유하다
 func (k *Keys) FindByAlias(ctx context.Context, alias string) (Key, error) {
 	key, err := scanKey(k.db.Q(ctx).QueryRow(ctx, "SELECT "+keyColumns+" FROM api_key WHERE key_alias = $1", alias))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Key{}, ErrKeyNotFound
-	}
-	return key, err
+	return key, notFoundAs(err, ErrKeyNotFound)
 }
 
 // FindAll 은 해시 목록 중 있는 키다
@@ -201,14 +208,8 @@ func (k *Keys) FindAll(ctx context.Context, tokens []string) ([]Key, error) {
 
 // FindDeleted 는 지운 키의 가장 최근 사본이다. 없으면 ErrKeyNotFound
 func (k *Keys) FindDeleted(ctx context.Context, token string) (DeletedKey, error) {
-	var d DeletedKey
-	err := k.db.Q(ctx).QueryRow(ctx, "SELECT "+keyColumns+", deleted_at, deleted_by FROM deleted_api_key WHERE token = $1 ORDER BY deleted_at DESC LIMIT 1", token).
-		Scan(&d.Token, &d.KeyName, &d.KeyAlias, &d.UserID, &d.TeamID, &d.Models, &d.Metadata, &d.KeyType, &d.AllowedRoutes,
-			&d.Blocked, &d.Expires, &d.CreatedBy, &d.UpdatedBy, &d.CreatedAt, &d.UpdatedAt, &d.ProjectID, &d.DeletedAt, &d.DeletedBy)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return DeletedKey{}, ErrKeyNotFound
-	}
-	return d, err
+	d, err := scanDeletedKey(k.db.Q(ctx).QueryRow(ctx, "SELECT "+deletedKeyColumns+" FROM deleted_api_key WHERE token = $1 ORDER BY deleted_at DESC LIMIT 1", token))
+	return d, notFoundAs(err, ErrKeyNotFound)
 }
 
 // Update 는 보낸 필드만 바꾸고 캐시에서 지운다. 실패: ErrKeyNotFound, ErrKeyAliasTaken, ErrTeamNotFound
@@ -283,13 +284,8 @@ func archiveAndDelete(ctx context.Context, q core.Querier, where string, deleted
 	params := append([]any{}, args...)
 	params = append(params, deletedBy)
 	byArg := fmt.Sprintf("$%d", len(params))
-	rows, err := q.Query(ctx, `
-		WITH gone AS (DELETE FROM api_key WHERE `+where+` RETURNING *)
-		INSERT INTO deleted_api_key (id, token, key_name, key_alias, user_id, team_id, models, metadata, key_type, allowed_routes,
-		                             blocked, expires, created_by, updated_by, created_at, updated_at, project_id, deleted_by)
-		SELECT gen_random_uuid()::text, token, key_name, key_alias, user_id, team_id, models, metadata, key_type, allowed_routes,
-		       blocked, expires, created_by, updated_by, created_at, updated_at, project_id, `+byArg+` FROM gone
-		RETURNING token`, params...)
+	rows, err := q.Query(ctx, "WITH gone AS (DELETE FROM api_key WHERE "+where+" RETURNING *) "+
+		archiveKeyInto+byArg+" FROM gone RETURNING token", params...)
 	if err != nil {
 		return nil, err
 	}
@@ -308,11 +304,7 @@ func (k *Keys) Regenerate(ctx context.Context, token string, newKey *string, by 
 	}
 	var regenerated Key
 	err := k.db.InTx(ctx, func(ctx context.Context) error {
-		tag, err := k.db.Q(ctx).Exec(ctx, `
-			INSERT INTO deleted_api_key (id, token, key_name, key_alias, user_id, team_id, models, metadata, key_type, allowed_routes,
-			                             blocked, expires, created_by, updated_by, created_at, updated_at, project_id, deleted_by)
-			SELECT gen_random_uuid()::text, token, key_name, key_alias, user_id, team_id, models, metadata, key_type, allowed_routes,
-			       blocked, expires, created_by, updated_by, created_at, updated_at, project_id, $2 FROM api_key WHERE token = $1`, token, by)
+		tag, err := k.db.Q(ctx).Exec(ctx, archiveKeyInto+"$2 FROM api_key WHERE token = $1", token, by)
 		if err != nil {
 			return err
 		}
@@ -356,10 +348,7 @@ func (k *Keys) keepOldHash(ctx context.Context, oldToken, newToken string, grace
 func (k *Keys) FindDuringGrace(ctx context.Context, oldToken string, now time.Time) (Key, error) {
 	key, err := scanKey(k.db.Q(ctx).QueryRow(ctx, `
 		SELECT `+keyColumns+` FROM api_key WHERE token = (SELECT active_token FROM deprecated_api_key WHERE token = $1 AND revoke_at > $2)`, oldToken, now))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Key{}, ErrKeyNotFound
-	}
-	return key, err
+	return key, notFoundAs(err, ErrKeyNotFound)
 }
 
 // SetBlocked 는 차단을 바꾸고 캐시에서 지운다
@@ -446,17 +435,8 @@ func (k *Keys) PageDeleted(ctx context.Context, q KeyQuery) (core.Page[DeletedKe
 	if err := k.db.Q(ctx).QueryRow(ctx, "SELECT count(*) FROM deleted_api_key "+lq.Clause(), lq.Args...).Scan(&total); err != nil {
 		return core.Page[DeletedKey]{}, err
 	}
-	rows, err := k.db.Q(ctx).Query(ctx, "SELECT "+keyColumns+", deleted_at, deleted_by FROM deleted_api_key "+lq.Clause()+
+	items, err := queryRows(ctx, k.db, scanDeletedKey, "SELECT "+deletedKeyColumns+" FROM deleted_api_key "+lq.Clause()+
 		" ORDER BY deleted_at DESC, token"+lq.Page(q.Page, q.PageSize), lq.Args...)
-	if err != nil {
-		return core.Page[DeletedKey]{}, err
-	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (DeletedKey, error) {
-		var d DeletedKey
-		err := row.Scan(&d.Token, &d.KeyName, &d.KeyAlias, &d.UserID, &d.TeamID, &d.Models, &d.Metadata, &d.KeyType, &d.AllowedRoutes,
-			&d.Blocked, &d.Expires, &d.CreatedBy, &d.UpdatedBy, &d.CreatedAt, &d.UpdatedAt, &d.ProjectID, &d.DeletedAt, &d.DeletedBy)
-		return d, err
-	})
 	return core.Page[DeletedKey]{Items: items, Total: total}, err
 }
 
@@ -564,11 +544,7 @@ func (k *Keys) checkAliasFree(ctx context.Context, alias, exceptToken string) er
 }
 
 func (k *Keys) list(ctx context.Context, sql string, args ...any) ([]Key, error) {
-	rows, err := k.db.Q(ctx).Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (Key, error) { return scanKey(row) })
+	return queryRows(ctx, k.db, scanKey, sql, args...)
 }
 
 // generateKey 는 litellm 과 같은 모양이다: "sk-" + secrets.token_urlsafe(16) (base64url 22자, 전체 25자)

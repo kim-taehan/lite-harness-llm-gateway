@@ -239,10 +239,7 @@ func (u *Users) resolveMember(ctx context.Context, ref MemberRef) (User, error) 
 
 // insert 는 사용자 행을 넣는다. 아이디는 부르는 쪽이 정한 값(생성 포함)이라 in.UserID 대신 쓴다
 func (u *Users) insert(ctx context.Context, userID string, in NewUser) (User, error) {
-	models := in.Models
-	if models == nil {
-		models = []string{}
-	}
+	models := orEmpty(in.Models)
 	return u.one(ctx, `
 		INSERT INTO app_user (user_id, user_email, user_alias, user_role, models, metadata)
 		VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+userColumns, userID, in.UserEmail, in.UserAlias, in.UserRole, models, in.Metadata)
@@ -250,18 +247,11 @@ func (u *Users) insert(ctx context.Context, userID string, in NewUser) (User, er
 
 func (u *Users) one(ctx context.Context, sql string, args ...any) (User, error) {
 	user, err := scanUser(u.db.Q(ctx).QueryRow(ctx, sql, args...))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return User{}, ErrUserNotFound
-	}
-	return user, err
+	return user, notFoundAs(err, ErrUserNotFound)
 }
 
 func (u *Users) list(ctx context.Context, sql string, args ...any) ([]User, error) {
-	rows, err := u.db.Q(ctx).Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (User, error) { return scanUser(row) })
+	return queryRows(ctx, u.db, scanUser, sql, args...)
 }
 
 func deref(s *string) string {

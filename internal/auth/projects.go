@@ -71,14 +71,11 @@ func scanProject(row pgx.Row) (Project, error) {
 
 // Create 는 프로젝트를 만든다. 팀이 없으면 ErrTeamNotFound
 func (s *Projects) Create(ctx context.Context, n NewProject) (Project, error) {
-	models := n.Models
-	if models == nil {
-		models = []string{}
-	}
+	models := orEmpty(n.Models)
 	p, err := scanProject(s.db.Q(ctx).QueryRow(ctx, `
 		INSERT INTO project (project_id, project_alias, description, team_id, models, metadata, blocked, created_by, updated_by)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) RETURNING `+projectColumns,
-		core.NewUUID(), n.ProjectAlias, n.Description, n.TeamID, models, orEmptyMap(n.Metadata), n.Blocked, nullableString(n.CreatedBy)))
+		core.NewUUID(), n.ProjectAlias, n.Description, n.TeamID, models, orEmptyMap(n.Metadata), n.Blocked, nullIfEmpty(n.CreatedBy)))
 	if isForeignKeyViolation(err) {
 		return Project{}, ErrTeamNotFound
 	}
@@ -88,10 +85,7 @@ func (s *Projects) Create(ctx context.Context, n NewProject) (Project, error) {
 // Find 는 프로젝트 하나다. 없으면 ErrProjectNotFound
 func (s *Projects) Find(ctx context.Context, id string) (Project, error) {
 	p, err := scanProject(s.db.Q(ctx).QueryRow(ctx, "SELECT "+projectColumns+" FROM project WHERE project_id = $1", id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Project{}, ErrProjectNotFound
-	}
-	return p, err
+	return p, notFoundAs(err, ErrProjectNotFound)
 }
 
 // List 는 프로젝트들이다. teamIDs 가 nil 이면 전부, 아니면 그 팀들의 것만이다(만든 순서)
@@ -100,20 +94,7 @@ func (s *Projects) List(ctx context.Context, teamIDs []string) ([]Project, error
 	if teamIDs != nil {
 		query, args = "SELECT "+projectColumns+" FROM project WHERE team_id = ANY($1) ORDER BY created_at, project_id", []any{teamIDs}
 	}
-	rows, err := s.db.Q(ctx).Query(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []Project
-	for rows.Next() {
-		p, err := scanProject(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, p)
-	}
-	return result, rows.Err()
+	return queryRows(ctx, s.db, scanProject, query, args...)
 }
 
 // IDsOfTeams 는 팀들의 프로젝트 id 다(팀을 지울 때 프로젝트의 한도 행을 함께 치우려고)
@@ -144,7 +125,7 @@ func (s *Projects) Update(ctx context.Context, id string, patch ProjectPatch) (P
 			}
 		}
 		set := core.NewUpdateSet(id)
-		set.Set("updated_by", nullableString(patch.UpdatedBy))
+		set.Set("updated_by", nullIfEmpty(patch.UpdatedBy))
 		if patch.ProjectAlias.Set {
 			set.Set("project_alias", patch.ProjectAlias.Value)
 		}
@@ -195,11 +176,4 @@ func (s *Projects) Delete(ctx context.Context, ids []string) ([]string, error) {
 		return err
 	})
 	return deleted, err
-}
-
-func nullableString(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
 }
