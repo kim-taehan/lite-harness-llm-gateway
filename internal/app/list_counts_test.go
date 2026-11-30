@@ -2,6 +2,43 @@ package app
 
 import "testing"
 
+// 키 목록의 spend·max_budget 정렬: 사용액이 없으면 0, 예산이 없으면 가장 큰 값(PostgreSQL 의 NULL 과 같다)
+func TestKeyList_SortsBySpendAndMaxBudget(t *testing.T) {
+	h, _, pool := testGateway(t)
+	api := apiClient{t: t, h: h}
+	token := map[string]string{}
+	for alias, budget := range map[string]any{"k1": 10, "k2": nil, "k3": 5} {
+		body := map[string]any{"key_alias": alias}
+		if budget != nil {
+			body["max_budget"] = budget
+		}
+		token[alias] = api.ok("POST", "/key/generate", body)["token"].(string)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO limit_policy (scope, target_id, spend) VALUES ('key', $1, 3), ('key', $2, 7)
+		ON CONFLICT (scope, target_id) DO UPDATE SET spend = EXCLUDED.spend`, token["k1"], token["k2"]); err != nil {
+		t.Fatal(err)
+	}
+	order := func(query string) string {
+		var aliases string
+		for _, k := range api.ok("GET", "/key/list?return_full_object=true&"+query, nil)["keys"].([]any) {
+			if alias, _ := k.(map[string]any)["key_alias"].(string); alias != "" {
+				aliases += alias + " "
+			}
+		}
+		return aliases
+	}
+	for query, want := range map[string]string{
+		"sort_by=spend&sort_order=desc":      "k2 k1 k3 ",
+		"sort_by=spend&sort_order=asc":       "k3 k1 k2 ",
+		"sort_by=max_budget&sort_order=asc":  "k3 k1 k2 ",
+		"sort_by=max_budget&sort_order=desc": "k2 k1 k3 ",
+	} {
+		if got := order(query); got != want {
+			t.Errorf("%s = %q, 기대 %q", query, got, want)
+		}
+	}
+}
+
 // 사용자·팀 목록의 키 수와 사용자 목록의 사용액 정렬(이전 단계의 고정값 0 이 남아 있던 곳)
 
 func TestLists_ShowKeyCountsAndSortUsersBySpend(t *testing.T) {

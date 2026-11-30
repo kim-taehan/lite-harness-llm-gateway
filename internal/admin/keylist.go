@@ -121,6 +121,14 @@ func (h *Handlers) listKeys(w http.ResponseWriter, r *http.Request) {
 	query := auth.KeyQuery{TeamID: queryString(r, "team_id"), ProjectID: queryString(r, "project_id"), KeyHash: queryString(r, "key_hash"), KeyAlias: queryString(r, "key_alias"),
 		AliasContains: substring, Search: queryString(r, "search"), Status: status, SortBy: sortBy, SortOrder: order,
 		Page: page, PageSize: size, Now: h.now().UTC()}
+	if sortBy == "spend" || sortBy == "max_budget" {
+		rank, err := h.rankBy(ctx, limits.ScopeKey, sortBy)
+		if err != nil {
+			h.internalError(w, r, err)
+			return
+		}
+		query.Rank = rank
+	}
 	if p.CanViewAll() {
 		query.UserID, query.UserIDContains = queryString(r, "user_id"), substring
 	} else if denial, denied := h.restrictKeyList(ctx, p, r, &query); denied {

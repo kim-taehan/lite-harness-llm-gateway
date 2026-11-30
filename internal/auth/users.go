@@ -202,12 +202,8 @@ func (u *Users) Page(ctx context.Context, q UserQuery) (core.Page[User], error) 
 		return core.Page[User]{}, err
 	}
 	order := orderBy(q.SortBy, []string{"user_id", "user_email", "created_at", "user_alias", "user_role"}, q.SortOrder, "user_id")
-	if q.RankedIDs != nil {
-		dir := "ASC NULLS FIRST"
-		if q.SortOrder == SortDesc {
-			dir = "DESC NULLS LAST"
-		}
-		order = " ORDER BY array_position(" + lq.Arg(q.RankedIDs) + "::text[], user_id) " + dir + ", user_id"
+	if q.Rank != nil {
+		order = q.Rank.orderBy(&lq, "user_id", "user_id", q.SortOrder)
 	}
 	sql := "SELECT " + userColumns + " FROM app_user " + lq.Clause() + order + lq.Page(q.Page, q.PageSize)
 	items, err := u.list(ctx, sql, lq.Args...)

@@ -82,8 +82,9 @@ type KeyQuery struct {
 	AliasContains  bool
 	Search         *string
 	Status         string // active · expired · revoked · "" (deleted 는 ListDeleted)
-	SortBy         string // spend 는 M3 전까지 created_at 으로 대신한다
+	SortBy         string // created_at · updated_at · token · key_alias. spend·max_budget 은 Rank 로 정렬한다
 	SortOrder      SortOrder
+	Rank           *Ranking // 있으면 SortBy 대신 이 순서로 정렬한다(사용액·예산처럼 limits 의 값)
 	Page, PageSize int
 	Now            time.Time
 }
@@ -373,10 +374,36 @@ func (k *Keys) Page(ctx context.Context, q KeyQuery) (core.Page[Key], error) {
 	if err := k.db.Q(ctx).QueryRow(ctx, "SELECT count(*) FROM api_key "+lq.Clause(), lq.Args...).Scan(&total); err != nil {
 		return core.Page[Key]{}, err
 	}
-	sql := "SELECT " + keyColumns + " FROM api_key " + lq.Clause() +
-		keyOrder(q.SortBy, q.SortOrder) + lq.Page(q.Page, q.PageSize)
+	order := keyOrder(q.SortBy, q.SortOrder)
+	if q.Rank != nil {
+		dir := "DESC"
+		if q.SortOrder == SortAsc {
+			dir = "ASC"
+		}
+		order = q.Rank.orderBy(lq, "token", "token "+dir, q.SortOrder)
+	}
+	sql := "SELECT " + keyColumns + " FROM api_key " + lq.Clause() + order + lq.Page(q.Page, q.PageSize)
 	items, err := k.list(ctx, sql, lq.Args...)
 	return core.Page[Key]{Items: items, Total: total}, err
+}
+
+// Tokens 는 조건에 맞는 키 해시 전부다(쪽 나눔 없음). 로그·사용량을 키로 거를 때 쓴다. 쪽 크기를 정해 부르면 그보다 많을 때 조용히 일부만 걸러진다
+func (k *Keys) Tokens(ctx context.Context, q KeyQuery) ([]string, error) {
+	lq := keyFilter(q)
+	rows, err := k.db.Q(ctx).Query(ctx, "SELECT token FROM api_key "+lq.Clause(), lq.Args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	tokens := []string{}
+	for rows.Next() {
+		var token string
+		if err := rows.Scan(&token); err != nil {
+			return nil, err
+		}
+		tokens = append(tokens, token)
+	}
+	return tokens, rows.Err()
 }
 
 // CountByUser 는 사용자별 키 수다(사용자 목록의 key_count). 키가 없는 사용자는 결과에 없다
@@ -513,7 +540,7 @@ func keyFilter(q KeyQuery) *core.ListQuery {
 	return lq
 }
 
-// keyOrder 는 litellm /key/list 정렬이다. 기본은 created_at 최신순. spend·max_budget 은 limits 값이라 M3 전까지 created_at 으로 대신한다
+// keyOrder 는 litellm /key/list 정렬이다. 기본은 created_at 최신순. spend·max_budget 은 limits 값이라 admin 이 KeyQuery.Rank 로 순서를 넘긴다
 func keyOrder(sortBy string, order SortOrder) string {
 	dir := "DESC"
 	if order == SortAsc {
@@ -522,8 +549,6 @@ func keyOrder(sortBy string, order SortOrder) string {
 	switch sortBy {
 	case "created_at", "updated_at", "token", "key_alias":
 		return " ORDER BY " + sortBy + " " + dir + ", token " + dir
-	case "spend", "max_budget":
-		return " ORDER BY created_at " + dir + ", token " + dir
 	default:
 		return " ORDER BY created_at DESC, token DESC"
 	}

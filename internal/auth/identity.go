@@ -140,9 +140,8 @@ type UserQuery struct {
 	TeamID            *string
 	SortBy            string // user_id · user_email · created_at · user_alias · user_role, 비면 created_at 최신순
 	SortOrder         SortOrder
-	// RankedIDs 가 있으면 SortBy 대신 이 순서(앞이 작은 값)로 정렬하고, 목록에 없는 사용자는 가장 작은 값으로 본다.
-	// 사용액처럼 다른 모듈의 표에 있는 값으로 정렬할 때 admin 이 순서를 만들어 넘긴다
-	RankedIDs      []string
+	// Rank 가 있으면 SortBy 대신 이 순서로 정렬한다(사용액처럼 다른 모듈의 값으로 정렬할 때)
+	Rank           *Ranking
 	Page, PageSize int
 }
 

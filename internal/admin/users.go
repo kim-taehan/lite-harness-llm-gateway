@@ -1,11 +1,9 @@
 package admin
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"net/http"
-	"slices"
 
 	"llm-gateway/internal/auth"
 	"llm-gateway/internal/core"
@@ -86,8 +84,8 @@ func (h *Handlers) createUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := userRow(user, teamIDs, policy)
-	// NewUserResponse 는 키 발급 응답 모양을 겸한다. 키 발급은 M2 라 auto_create_key 와 상관없이 빈 문자열이다
-	// (대시보드는 auto_create_key=false 를 보내므로 litellm 에서도 빈 문자열이다)
+	// NewUserResponse 는 키 발급 응답 모양을 겸한다. 우리는 사용자를 만들 때 키를 만들지 않아 늘 빈 문자열이다.
+	// 대시보드는 auto_create_key=false 를 보내 litellm 에서도 빈 문자열이지만, litellm 은 이 값을 빼면(기본 true) 키를 만들어 준다(차이)
 	response["key"] = ""
 	response["key_name"] = nil
 	response["expires"] = nil
@@ -366,24 +364,6 @@ func (h *Handlers) adminUserInfo(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, row{"user_id": caller.UserID, "user_info": userInfo, "keys": keyRows, "teams": teamRows})
 }
 
-// usersBySpend 는 사용액이 있는 사용자를 사용액이 작은 순(같으면 id 순)으로 늘어놓은 것이다. 없는 사용자는 사용액 0 이다
-func (h *Handlers) usersBySpend(ctx context.Context) ([]string, error) {
-	policies, err := h.limits.FindAll(ctx, limits.ScopeUser)
-	if err != nil {
-		return nil, err
-	}
-	ranked := []string{}
-	for id, p := range policies {
-		if p.Spend > 0 {
-			ranked = append(ranked, id)
-		}
-	}
-	slices.SortFunc(ranked, func(a, b string) int {
-		return cmp.Or(cmp.Compare(policies[a].Spend, policies[b].Spend), cmp.Compare(a, b))
-	})
-	return ranked, nil
-}
-
 // userInfoV2 는 사용자 상세 화면의 본체다. 평면 객체이고 teams 는 id 배열이다
 func (h *Handlers) userInfoV2(w http.ResponseWriter, r *http.Request) {
 	p := principal(r.Context())
@@ -451,13 +431,13 @@ func (h *Handlers) listUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sortBy := r.URL.Query().Get("sort_by")
-	var ranked []string
+	var rank *auth.Ranking
 	switch sortBy {
 	case "", "user_id", "user_email", "created_at", "user_alias", "user_role":
 	case "spend":
 		// 사용액은 limits 의 표에 있어 사용자 쿼리가 직접 정렬할 수 없다. 사용액 순서를 만들어 넘긴다
 		var err error
-		if ranked, err = h.usersBySpend(r.Context()); err != nil {
+		if rank, err = h.rankBy(r.Context(), limits.ScopeUser, "spend"); err != nil {
 			h.internalError(w, r, err)
 			return
 		}
@@ -478,7 +458,7 @@ func (h *Handlers) listUsers(w http.ResponseWriter, r *http.Request) {
 	result, err := h.users.Page(r.Context(), auth.UserQuery{
 		Role: queryString(r, "role"), UserIDs: queryList(r, "user_ids"), SSOUserIDs: queryList(r, "sso_user_ids"),
 		UserEmailContains: queryString(r, "user_email"), Search: queryString(r, "search"), TeamID: queryString(r, "team"),
-		SortBy: sortBy, SortOrder: order, RankedIDs: ranked, Page: page, PageSize: pageSize,
+		SortBy: sortBy, SortOrder: order, Rank: rank, Page: page, PageSize: pageSize,
 	})
 	if err != nil {
 		h.internalError(w, r, err)
