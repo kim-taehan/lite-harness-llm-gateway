@@ -231,14 +231,11 @@ func (h *Handlers) applyLogFilters(ctx context.Context, q url.Values, lq *limits
 		}
 	}
 	if v := q.Get("key_alias"); v != "" {
-		page, err := h.keys.Page(ctx, auth.KeyQuery{KeyAlias: &v, AliasContains: true, Page: 1, PageSize: 10_000, Now: h.now()})
+		tokens, err := h.keys.Tokens(ctx, auth.KeyQuery{KeyAlias: &v, AliasContains: true, Now: h.now()})
 		if err != nil {
 			return false, err
 		}
-		lq.KeyTokens = []string{}
-		for _, k := range page.Items {
-			lq.KeyTokens = append(lq.KeyTokens, k.Token)
-		}
+		lq.KeyTokens = tokens
 	}
 	return false, nil
 }

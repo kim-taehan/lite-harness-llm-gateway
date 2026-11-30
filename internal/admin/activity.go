@@ -154,15 +154,7 @@ func intersectKeys(requested, allowed []string) []string {
 }
 
 func (h *Handlers) ownKeyTokens(ctx context.Context, userID string) ([]string, error) {
-	page, err := h.keys.Page(ctx, auth.KeyQuery{UserID: &userID, Page: 1, PageSize: 10_000, Now: h.now()})
-	if err != nil {
-		return nil, err
-	}
-	tokens := []string{}
-	for _, k := range page.Items {
-		tokens = append(tokens, k.Token)
-	}
-	return tokens, nil
+	return h.keys.Tokens(ctx, auth.KeyQuery{UserID: &userID, Now: h.now()})
 }
 
 // teamAliases 는 팀 id → 별명이다. ids 가 nil 이면 모든 팀이다(litellm team_alias_metadata)
