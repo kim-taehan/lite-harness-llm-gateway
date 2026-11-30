@@ -72,30 +72,13 @@ func (h *Handlers) handle(w http.ResponseWriter, r *http.Request, api upstreamAP
 		return
 	}
 	p, _ := auth.PrincipalFrom(r.Context())
-	active, err := h.deployments.Active(r.Context())
-	if err != nil {
+	usable, rejection, err := h.usableDeployments(r.Context(), r.URL.Path, p, model)
+	switch {
+	case err != nil:
 		h.internalError(w, r, err)
 		return
-	}
-	if denial, denied := modelDenied(p, AccessGroupsOf(active), model); denied {
-		denial.Write(w)
-		return
-	}
-	if len(deploymentsOf(active, model)) == 0 {
-		// litellm 문구(proxy_server.py)
-		core.ProxyError{Status: 400, Type: "invalid_request_error", Param: "model",
-			Message: r.URL.Path + ": Invalid model name passed in model=" + model + ". Call `/v1/models` to view available models for your key."}.Write(w)
-		return
-	}
-	// 예산을 다 쓴 프로바이더의 배포는 후보에서 뺀다(폴백 모델의 배포도). 부른 모델에 남는 배포가 없으면 거절한다
-	exhausted, err := h.gate.ExhaustedProviders(r.Context())
-	if err != nil {
-		h.internalError(w, r, err)
-		return
-	}
-	usable := withoutProviders(active, exhausted)
-	if len(deploymentsOf(usable, model)) == 0 {
-		providerBudgetExceeded(r.URL.Path, model, active, exhausted, h.now()).Write(w)
+	case rejection != nil:
+		rejection.Write(w)
 		return
 	}
 	// 한도는 부른 모델 기준으로 한 번만 본다. 폴백 모델로 넘어가도 다시 보지 않는다(관리자가 정한 폴백이다)
@@ -125,6 +108,33 @@ func (h *Handlers) handle(w http.ResponseWriter, r *http.Request, api upstreamAP
 	disableFallbacks, mockFallbacks := takeFlag(body, "disable_fallbacks"), takeFlag(body, "mock_testing_fallbacks")
 	h.relay(w, r, relayRequest{api: api, body: body, requested: model, stream: stream, permit: permit, active: usable,
 		disableFallbacks: disableFallbacks, mockFallbacks: mockFallbacks, guardrails: chosen})
+}
+
+// usableDeployments 는 이 요청이 쓸 수 있는 배포 전부다(폴백 모델의 배포도 여기서 고른다). 부른 모델을 쓸 수 없으면 거절 응답이다:
+// 키가 그 모델을 쓸 수 없음(403), 없는 모델(400), 그 모델의 배포가 모두 예산을 다 쓴 프로바이더의 것(429)
+func (h *Handlers) usableDeployments(ctx context.Context, path string, p auth.Principal, model string) ([]Deployment, *core.ProxyError, error) {
+	active, err := h.deployments.Active(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if denial, denied := modelDenied(p, AccessGroupsOf(active), model); denied {
+		return nil, &denial, nil
+	}
+	if len(deploymentsOf(active, model)) == 0 {
+		// litellm 문구(proxy_server.py)
+		return nil, &core.ProxyError{Status: 400, Type: "invalid_request_error", Param: "model",
+			Message: path + ": Invalid model name passed in model=" + model + ". Call `/v1/models` to view available models for your key."}, nil
+	}
+	exhausted, err := h.gate.ExhaustedProviders(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	usable := withoutProviders(active, exhausted)
+	if len(deploymentsOf(usable, model)) == 0 {
+		rejection := providerBudgetExceeded(path, model, active, exhausted, h.now())
+		return nil, &rejection, nil
+	}
+	return usable, nil, nil
 }
 
 // takeFlag 는 본문의 게이트웨이용 참·거짓 칸을 읽고 지운다(업스트림에 보내지 않는다. litellm 도 꺼내 쓴다)
