@@ -6,9 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
-	"sync"
 	"time"
 
 	"llm-gateway/internal/core"
@@ -77,49 +75,30 @@ func capFallbacks(targets []string, model string) []string {
 // RouterConfig 는 라우터 설정 저장소다. 추론 경로는 요청마다 Current 로 읽고, 관리 API 가 Update 로 바꾼다
 type RouterConfig struct {
 	settings *core.Settings
-	now      func() time.Time
-	logger   *slog.Logger
-
-	mu          sync.Mutex
-	current     RouterSettings
-	nextRefresh time.Time
+	cache    *core.CachedValue[RouterSettings]
 }
 
 func NewRouterConfig(settings *core.Settings, now func() time.Time, logger *slog.Logger) *RouterConfig {
-	return &RouterConfig{settings: settings, now: now, logger: logger, current: defaultRouterSettings()}
+	c := &RouterConfig{settings: settings}
+	load := func(ctx context.Context) (RouterSettings, error) {
+		stored, err := c.Stored(ctx)
+		if err != nil {
+			return RouterSettings{}, err
+		}
+		return parseRouterSettings(stored) // DB 를 손으로 고쳐 틀린 값이 들어갔으면 마지막 값(처음이면 기본값)을 쓴다
+	}
+	c.cache = core.NewCachedValue(routerSettingName, defaultRouterSettings(), load, routerSettingsTTL, routerSettingsTTL, now, logger)
+	return c
 }
 
-// Current 는 적용할 값이다. 읽지 못하면 마지막 값(처음이면 기본값)을 쓴다. 요청 처리는 막지 않는다
+// Current 는 적용할 값이다. 읽지 못하면 마지막 값(처음이면 litellm 기본값)을 쓴다. 요청 처리는 막지 않는다
 func (c *RouterConfig) Current(ctx context.Context) RouterSettings {
-	if c == nil {
-		return defaultRouterSettings()
-	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.now().Before(c.nextRefresh) {
-		return c.current
-	}
-	stored, err := c.settings.Get(ctx, routerSettingName)
-	c.nextRefresh = c.now().Add(routerSettingsTTL)
-	if err != nil {
-		c.logger.Warn("라우터 설정을 읽지 못해 마지막 값을 쓴다", "err", err)
-		return c.current
-	}
-	settings, err := parseRouterSettings(stored)
-	if err != nil {
-		c.logger.Warn("저장된 라우터 설정이 올바르지 않아 마지막 값을 쓴다", "err", err)
-		return c.current
-	}
-	c.current = settings
+	settings, _ := c.cache.Get(ctx) // 한 번도 읽지 못했으면 기본값이 온다
 	return settings
 }
 
 // Invalidate 는 캐시를 비워 다음 요청이 DB 에서 다시 읽게 한다(저장이 트랜잭션째 되돌려졌을 때)
-func (c *RouterConfig) Invalidate() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.nextRefresh = time.Time{}
-}
+func (c *RouterConfig) Invalidate() { c.cache.Invalidate() }
 
 // Stored 는 저장된 칸만이다(화면의 출처 표시용)
 func (c *RouterConfig) Stored(ctx context.Context) (map[string]any, error) {
@@ -151,31 +130,22 @@ func (c *RouterConfig) Effective(ctx context.Context) (map[string]any, error) {
 // Update 는 changes 의 칸만 바꾼다. 값이 null 인 칸은 지워 기본값으로 되돌린다. 모양이 틀리면 ErrRouterSettingInvalid 이고 아무것도 바꾸지 않는다
 func (c *RouterConfig) Update(ctx context.Context, changes map[string]any) error {
 	var saved RouterSettings
-	err := c.settings.Update(ctx, routerSettingName, func(current map[string]any) (map[string]any, error) {
-		next := maps.Clone(current)
-		if next == nil {
-			next = map[string]any{}
-		}
+	err := c.settings.Update(ctx, routerSettingName, func(fields map[string]any) error {
 		for key, value := range changes {
 			if value == nil {
-				delete(next, key)
+				delete(fields, key)
 				continue
 			}
-			next[key] = value
+			fields[key] = value
 		}
-		parsed, err := parseRouterSettings(next)
-		if err != nil {
-			return nil, err
-		}
+		parsed, err := parseRouterSettings(fields)
 		saved = parsed
-		return next, nil
+		return err
 	})
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.current, c.nextRefresh = saved, c.now().Add(routerSettingsTTL)
+	c.cache.Set(saved)
 	return nil
 }
 

@@ -28,22 +28,25 @@ func (s *Settings) Get(ctx context.Context, name string) (map[string]any, error)
 	return value, err
 }
 
-// Update 는 값을 읽고 change 로 고쳐 저장하는 일을 한 트랜잭션으로 한다. 행을 잠가서 두 관리자가 동시에 목록을 고쳐도
-// 한쪽 변경이 사라지지 않는다. change 가 오류를 돌려주면 아무것도 저장하지 않는다
-func (s *Settings) Update(ctx context.Context, name string, change func(current map[string]any) (map[string]any, error)) error {
+// Update 는 저장된 객체를 읽어 edit 가 그 자리에서 고친 것을 저장하는 일을 한 트랜잭션으로 한다. 행을 잠가서 두 관리자가 동시에
+// 고쳐도 한쪽 변경이 사라지지 않는다. edit 가 받는 맵은 늘 nil 이 아니고, 고치지 않은 칸(같은 행의 다른 설정)은 그대로 남는다.
+// edit 가 오류를 돌려주면 아무것도 저장하지 않는다
+func (s *Settings) Update(ctx context.Context, name string, edit func(fields map[string]any) error) error {
 	return s.db.InTx(ctx, func(ctx context.Context) error {
 		if _, err := s.db.Q(ctx).Exec(ctx, "INSERT INTO setting (name, value) VALUES ($1, '{}') ON CONFLICT (name) DO NOTHING", name); err != nil {
 			return err
 		}
-		var current map[string]any
-		if err := s.db.Q(ctx).QueryRow(ctx, "SELECT value FROM setting WHERE name = $1 FOR UPDATE", name).Scan(&current); err != nil {
+		fields := map[string]any{}
+		if err := s.db.Q(ctx).QueryRow(ctx, "SELECT value FROM setting WHERE name = $1 FOR UPDATE", name).Scan(&fields); err != nil {
 			return err
 		}
-		updated, err := change(current)
-		if err != nil {
+		if fields == nil {
+			fields = map[string]any{} // 저장된 값이 JSON null 이었다
+		}
+		if err := edit(fields); err != nil {
 			return err
 		}
-		_, err = s.db.Q(ctx).Exec(ctx, "UPDATE setting SET value = $2, updated_at = now() WHERE name = $1", name, updated)
+		_, err := s.db.Q(ctx).Exec(ctx, "UPDATE setting SET value = $2, updated_at = now() WHERE name = $1", name, fields)
 		return err
 	})
 }

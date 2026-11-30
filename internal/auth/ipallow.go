@@ -10,7 +10,6 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"llm-gateway/internal/core"
@@ -42,20 +41,18 @@ var (
 type IPAllowlist struct {
 	settings *core.Settings
 	proxies  TrustedProxies
-	now      func() time.Time
 	disabled bool
 	logger   *slog.Logger
-
-	mu          sync.Mutex
-	loaded      bool
-	nextRefresh time.Time
-	entries     []netip.Prefix
+	// entries 는 목록 캐시다. 읽지 못하면 마지막 목록을 쓰고, 한 번도 읽지 못했으면 오류다(읽지 못해서 허용 목록이 통째로 풀리면 안 된다)
+	entries *core.CachedValue[[]netip.Prefix]
 }
 
 // NewIPAllowlist 의 disabled 는 비상 해제(GATEWAY_ALLOWED_IPS_DISABLE)다. 켜면 목록을 무시한다.
 // proxies 는 클라이언트 주소를 정할 때 X-Forwarded-For 를 믿을 앞단이다(로그인 시도 제한과 같은 방식)
 func NewIPAllowlist(settings *core.Settings, proxies TrustedProxies, now func() time.Time, disabled bool, logger *slog.Logger) *IPAllowlist {
-	return &IPAllowlist{settings: settings, proxies: proxies, now: now, disabled: disabled, logger: logger}
+	a := &IPAllowlist{settings: settings, proxies: proxies, disabled: disabled, logger: logger}
+	a.entries = core.NewCachedValue(ipAllowlistField, nil, a.loadEntries, ipAllowlistTTL, ipAllowlistRetry, now, logger)
+	return a
 }
 
 // parseIPEntry 는 IP 또는 CIDR 을 대역으로 읽는다. 단일 IP 는 /32(IPv6 는 /128)로 본다
@@ -136,31 +133,19 @@ func (a *IPAllowlist) Remove(ctx context.Context, entry string) (string, error) 
 // change 는 목록을 한 트랜잭션으로 고치고, 저장한 목록을 이 인스턴스의 캐시에 바로 반영한다
 func (a *IPAllowlist) change(ctx context.Context, edit func(list []string) ([]string, error)) error {
 	var saved []string
-	err := a.settings.Update(ctx, ipAllowlistSetting, func(current map[string]any) (map[string]any, error) {
-		edited, err := edit(storedEntries(current))
+	err := a.settings.Update(ctx, ipAllowlistSetting, func(fields map[string]any) error {
+		edited, err := edit(storedEntries(fields))
 		if err != nil {
-			return nil, err
+			return err
 		}
-		saved = edited
-		next := map[string]any{}
-		for k, v := range current {
-			next[k] = v
-		}
-		next[ipAllowlistField] = edited
-		return next, nil
+		saved, fields[ipAllowlistField] = edited, edited
+		return nil
 	})
 	if err != nil {
 		return err
 	}
-	a.cache(saved)
+	a.entries.Set(a.parseStored(saved))
 	return nil
-}
-
-func (a *IPAllowlist) cache(list []string) {
-	prefixes := a.parseStored(list)
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.entries, a.loaded, a.nextRefresh = prefixes, true, a.now().Add(ipAllowlistTTL)
 }
 
 // parseStored 는 저장된 항목을 대역으로 읽는다. DB 를 손으로 고쳐 잘못된 값이 들어갔으면 그 항목만 건너뛰고 알린다
@@ -177,25 +162,13 @@ func (a *IPAllowlist) parseStored(list []string) []netip.Prefix {
 	return prefixes
 }
 
-// snapshot 은 캐시한 목록이다. 시간이 지나면 다시 읽는다. 읽지 못하면 마지막으로 읽은 목록을 계속 쓰고,
-// 한 번도 읽지 못했으면 오류다(읽지 못해서 허용 목록이 통째로 풀리면 안 된다)
-func (a *IPAllowlist) snapshot(ctx context.Context) ([]netip.Prefix, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.loaded && a.now().Before(a.nextRefresh) {
-		return a.entries, nil
-	}
+// loadEntries 는 DB 의 목록을 대역으로 읽는다(캐시가 부른다)
+func (a *IPAllowlist) loadEntries(ctx context.Context) ([]netip.Prefix, error) {
 	current, err := a.settings.Get(ctx, ipAllowlistSetting)
 	if err != nil {
-		if !a.loaded {
-			return nil, err
-		}
-		a.logger.Warn("IP 허용 목록을 다시 읽지 못해 마지막으로 읽은 목록을 쓴다", "err", err)
-		a.nextRefresh = a.now().Add(ipAllowlistRetry)
-		return a.entries, nil
+		return nil, err
 	}
-	a.entries, a.loaded, a.nextRefresh = a.parseStored(storedEntries(current)), true, a.now().Add(ipAllowlistTTL)
-	return a.entries, nil
+	return a.parseStored(storedEntries(current)), nil
 }
 
 // isHealthProbe 는 앞단 프로브가 목록 밖 주소에서 부르는 헬스 체크다. 늘 열어 둔다
@@ -230,7 +203,7 @@ func (a *IPAllowlist) Middleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		entries, err := a.snapshot(r.Context())
+		entries, err := a.entries.Get(r.Context())
 		if err != nil {
 			a.logger.Error("IP 허용 목록을 읽지 못해 요청을 거절했다", "err", err)
 			core.ProxyError{Status: http.StatusServiceUnavailable, Type: "auth_error", Param: "None",

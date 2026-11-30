@@ -21,8 +21,8 @@ type Handlers struct {
 	usage       usageSink
 	gate        *limits.Gate
 	guardrails  *Guardrails
-	bodyLog     *limits.BodyLogging // 요청·응답 본문을 저장할지(nil 이면 저장하지 않는다)
-	router      *RouterConfig       // 재시도·쿨다운·폴백 설정(nil 이면 litellm 기본값)
+	bodyLog     *limits.BodyLogging // 요청·응답 본문을 저장할지
+	router      *RouterConfig       // 재시도·쿨다운·폴백 설정
 	cooldowns   *Cooldowns          // 이 인스턴스의 배포 쿨다운
 	wait        func(context.Context, time.Duration) error
 	now         func() time.Time
