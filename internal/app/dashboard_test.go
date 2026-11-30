@@ -85,6 +85,39 @@ func TestDashboard_AdminLoginWithMasterKey(t *testing.T) {
 	}
 }
 
+// litellm 에서 옮긴 사용자는 litellm 비밀번호 그대로 들어오고, 그 순간 우리 방식으로 다시 저장된다.
+// 해시 값은 litellm hash_password 와 같은 식(hashlib.scrypt, 옛 버전은 sha256 hex)으로 litellm 컨테이너의 파이썬이 만든 것이다
+func TestDashboard_LitellmPasswordHashesStillLogInAndAreRehashed(t *testing.T) {
+	h, _, pool := testGateway(t)
+	api := apiClient{t: t, h: h}
+	b := browser{t: t, h: h}
+	for user, hash := range map[string]string{
+		"scrypt-user": "scrypt:AAECAwQFBgcICQoLDA0OD6SlNquPUPdVR8S/envj+177zovkL1PdQaRnOIV/VMde",
+		"sha256-user": "63e00531763afbb12236498054d305e045c5de7c4105fb5f6a6f4eaae596f831",
+	} {
+		api.ok("POST", "/user/new", map[string]any{"user_id": user, "user_email": user + "@corp.local", "user_role": "internal_user"})
+		if _, err := pool.Exec(t.Context(), "UPDATE app_user SET password_hash = $2 WHERE user_id = $1", user, hash); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := dashboardLogin(t, b, user+"@corp.local", "wrong-pass"); code != 401 {
+			t.Errorf("%s 틀린 비밀번호 = %d", user, code)
+		}
+		if code, _, _ := dashboardLogin(t, b, user+"@corp.local", "Litellm-old-pass1"); code != 200 {
+			t.Fatalf("%s litellm 비밀번호 로그인 = %d", user, code)
+		}
+		var stored string
+		if err := pool.QueryRow(t.Context(), "SELECT password_hash FROM app_user WHERE user_id = $1", user).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(stored, "pbkdf2_sha256$") {
+			t.Errorf("%s 다시 저장 안 됨: %.20s", user, stored)
+		}
+		if code, _, _ := dashboardLogin(t, b, user+"@corp.local", "Litellm-old-pass1"); code != 200 {
+			t.Errorf("%s 다시 저장한 뒤 로그인 = %d", user, code)
+		}
+	}
+}
+
 func TestDashboard_UserPasswordLoginAndLogout(t *testing.T) {
 	api := newAPI(t)
 	b := browser{t: t, h: api.h}

@@ -330,7 +330,23 @@ func (u *Users) checkPassword(ctx context.Context, login, password string) (User
 	if !matched {
 		return User{}, ErrBadCredentials
 	}
+	if needsRehash(*hash) {
+		if err := u.rehashPassword(ctx, userID, *hash, password); err != nil {
+			return User{}, err
+		}
+	}
 	return u.Find(ctx, userID)
+}
+
+// rehashPassword 는 litellm 에서 옮긴 해시를 지금 방식으로 다시 저장한다. 원문은 로그인 순간에만 알 수 있다.
+// 세션을 끊지 않으려고 password_hash 만 바꾸고, 그 사이 비밀번호가 바뀌었으면 덮지 않는다
+func (u *Users) rehashPassword(ctx context.Context, userID, oldHash, password string) error {
+	hashed, err := hashPassword(password)
+	if err != nil {
+		return err
+	}
+	_, err = u.db.Q(ctx).Exec(ctx, "UPDATE app_user SET password_hash = $3 WHERE user_id = $1 AND password_hash = $2", userID, oldHash, hashed)
+	return err
 }
 
 // dummyPasswordHash 는 시간 맞추기용이다. 어떤 비밀번호와도 맞지 않는다. 처음 쓸 때 한 번만 만든다(기동을 늦추지 않게)

@@ -7,12 +7,15 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"runtime"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/crypto/scrypt"
 )
 
 // 비밀번호는 표준 라이브러리 PBKDF2-SHA256 으로 저장한다(설계 6장, 외부 패키지 없음).
@@ -96,8 +99,16 @@ func checkPasswordPolicy(password string) error {
 	return &PasswordPolicyError{Message: "Password does not meet the required policy: must " + strings.Join(violations, ", ") + "."}
 }
 
-// verifyPassword 는 저장 문자열과 맞는지 본다. 모양이 틀린 저장값은 맞지 않는 것으로 본다
+// verifyPassword 는 저장 문자열과 맞는지 본다. 모양이 틀린 저장값은 맞지 않는 것으로 본다.
+// litellm 에서 옮긴 해시(scrypt·sha256)도 읽는다. 해시는 원문으로 되돌릴 수 없어 옮길 때 바꾸지 못하고, 로그인에 성공하면 다시 저장한다(needsRehash)
 func verifyPassword(stored, password string) bool {
+	if rest, ok := strings.CutPrefix(stored, "scrypt:"); ok {
+		return verifyLitellmScrypt(rest, password)
+	}
+	if isSHA256Hex(stored) {
+		sum := sha256.Sum256([]byte(password))
+		return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(sum[:])), []byte(stored)) == 1
+	}
 	parts := strings.Split(stored, "$")
 	if len(parts) != 4 || parts[0] != "pbkdf2_sha256" {
 		return false
@@ -114,4 +125,29 @@ func verifyPassword(stored, password string) bool {
 	}
 	got, err := pbkdf2.Key(sha256.New, password, salt, iterations, len(want))
 	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// verifyLitellmScrypt 는 litellm hash_password 의 값(base64(소금 16바이트 || 해시 32바이트), N=16384 r=8 p=1)을 확인한다
+func verifyLitellmScrypt(encoded, password string) bool {
+	raw, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil || len(raw) <= 16 {
+		return false
+	}
+	salt, want := raw[:16], raw[16:]
+	got, err := scrypt.Key([]byte(password), salt, 16384, 8, 1, len(want))
+	return err == nil && subtle.ConstantTimeCompare(got, want) == 1
+}
+
+// isSHA256Hex 는 litellm 옛 버전이 저장한 비밀번호(sha256 hex)인지 본다
+func isSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil && strings.ToLower(s) == s
+}
+
+// needsRehash 는 지금 방식(현재 반복 횟수의 pbkdf2)이 아닌 저장값이다. 로그인에 성공했을 때 다시 저장한다
+func needsRehash(stored string) bool {
+	return !strings.HasPrefix(stored, fmt.Sprintf("pbkdf2_sha256$%d$", passwordIterations))
 }

@@ -33,6 +33,7 @@ var allowedExternal = map[string][]string{
 	"github.com/redis/go-redis/v9":        {"limits"},                                              // CounterStore 의 Redis 구현
 	"github.com/alicebob/miniredis/v2":    {"limits"},                                              // Redis 구현 시험 전용
 	"github.com/prometheus/client_golang": {"app"},                                                 // /metrics
+	"golang.org/x/crypto":                 {"auth"},                                                // litellm 에서 옮긴 scrypt 비밀번호 확인
 }
 
 // TestExternalDependencies 는 외부 모듈을 표에 적은 우리 모듈에서만 가져오는지 본다
