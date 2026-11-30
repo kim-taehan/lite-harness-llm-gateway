@@ -36,7 +36,7 @@ func (h *Handlers) keyInfo(w http.ResponseWriter, r *http.Request) {
 			plainProxyError(403, "You are not allowed to access this key's info. Your role="+string(p.Role)).Write(w)
 			return
 		}
-		if info, err = h.rows.keyRowOf(ctx, key); err != nil {
+		if info, err = h.keyRowOf(ctx, key); err != nil {
 			h.internalError(w, r, err)
 			return
 		}
@@ -183,7 +183,7 @@ func (h *Handlers) listedKeys(ctx context.Context, keys []auth.Key, full, expand
 		}
 		return result, nil
 	}
-	rows, err := h.rows.keyRows(ctx, keys)
+	rows, err := h.keyRows(ctx, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +225,7 @@ func (h *Handlers) ownerRows(ctx context.Context, keys []auth.Key) (map[string]r
 	if err != nil {
 		return nil, err
 	}
-	userRows, err := h.rows.userRows(ctx, users)
+	userRows, err := h.userRows(ctx, users)
 	if err != nil {
 		return nil, err
 	}

@@ -120,7 +120,7 @@ func (h *Handlers) issueKey(w http.ResponseWriter, r *http.Request, route string
 	var badKey *auth.InvalidCustomKeyError
 	switch {
 	case err == nil:
-		kr, err := h.rows.keyRowOf(ctx, key)
+		kr, err := h.keyRowOf(ctx, key)
 		if err != nil {
 			h.internalError(w, r, err)
 			return
@@ -282,7 +282,7 @@ func (h *Handlers) updateKey(w http.ResponseWriter, r *http.Request) {
 	var invalid *limits.InvalidError
 	switch {
 	case err == nil:
-		kr, err := h.rows.keyRowOf(ctx, updated)
+		kr, err := h.keyRowOf(ctx, updated)
 		if err != nil {
 			h.internalError(w, r, err)
 			return
@@ -571,7 +571,7 @@ func (h *Handlers) keyToRegenerate(w http.ResponseWriter, r *http.Request, input
 }
 
 func (h *Handlers) writeRegenerated(w http.ResponseWriter, r *http.Request, plain string, regenerated auth.Key) {
-	kr, err := h.rows.keyRowOf(r.Context(), regenerated)
+	kr, err := h.keyRowOf(r.Context(), regenerated)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -681,7 +681,7 @@ func (h *Handlers) setKeyBlocked(w http.ResponseWriter, r *http.Request, blocked
 		h.internalError(w, r, err)
 		return
 	}
-	kr, err := h.rows.keyRowOf(ctx, updated)
+	kr, err := h.keyRowOf(ctx, updated)
 	if err != nil {
 		h.internalError(w, r, err)
 		return

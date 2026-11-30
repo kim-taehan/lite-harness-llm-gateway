@@ -177,7 +177,7 @@ func (h *Handlers) updateTeam(w http.ResponseWriter, r *http.Request) {
 	var invalid *limits.InvalidError
 	switch {
 	case err == nil:
-		teamRow, rowErr := h.rows.teamRowOf(r.Context(), team)
+		teamRow, rowErr := h.teamRowOf(r.Context(), team)
 		if rowErr != nil {
 			h.internalError(w, r, rowErr)
 			return
@@ -336,12 +336,12 @@ func memberRefs(data json.RawMessage, raw map[string]any, errs *validationError)
 
 func (h *Handlers) writeAddedMembers(w http.ResponseWriter, r *http.Request, team auth.Team, added []auth.User) {
 	ctx := r.Context()
-	teamRows, members, err := h.rows.teamRows(ctx, []auth.Team{team})
+	teamRows, members, err := h.teamRows(ctx, []auth.Team{team})
 	if err != nil {
 		h.internalError(w, r, err)
 		return
 	}
-	userRows, err := h.rows.userRows(ctx, added)
+	userRows, err := h.userRows(ctx, added)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -356,7 +356,7 @@ func (h *Handlers) writeAddedMembers(w http.ResponseWriter, r *http.Request, tea
 			addedMembers = append(addedMembers, m)
 		}
 	}
-	memberships, err := h.rows.membershipRows(ctx, addedMembers)
+	memberships, err := h.membershipRows(ctx, addedMembers)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -560,7 +560,7 @@ func (h *Handlers) teamInfo(w http.ResponseWriter, r *http.Request) {
 	if !h.authorizeTeamRead(w, r, teamID, func(message string) { authStyle(403, message).Write(w) }) {
 		return
 	}
-	teamRows, members, err := h.rows.teamRows(r.Context(), []auth.Team{team})
+	teamRows, members, err := h.teamRows(r.Context(), []auth.Team{team})
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -572,7 +572,7 @@ func (h *Handlers) teamInfo(w http.ResponseWriter, r *http.Request) {
 		mr["user_alias"] = m.UserAlias
 		withAlias = append(withAlias, mr)
 	}
-	memberships, err := h.rows.membershipRows(r.Context(), members[teamID])
+	memberships, err := h.membershipRows(r.Context(), members[teamID])
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -610,7 +610,7 @@ func (h *Handlers) listTeamsV1(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	teamRows, members, err := h.rows.teamRows(r.Context(), teams)
+	teamRows, members, err := h.teamRows(r.Context(), teams)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -622,7 +622,7 @@ func (h *Handlers) listTeamsV1(w http.ResponseWriter, r *http.Request) {
 				shown = append(shown, m)
 			}
 		}
-		memberships, err := h.rows.membershipRows(r.Context(), shown)
+		memberships, err := h.membershipRows(r.Context(), shown)
 		if err != nil {
 			h.internalError(w, r, err)
 			return
@@ -676,7 +676,7 @@ func (h *Handlers) listTeamsV2(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	teamRows, members, err := h.rows.teamRows(r.Context(), result.Items)
+	teamRows, members, err := h.teamRows(r.Context(), result.Items)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -730,7 +730,7 @@ func teamPage(items []row, total int64, page, size int) row {
 }
 
 func (h *Handlers) writeTeam(w http.ResponseWriter, r *http.Request, team auth.Team) {
-	teamRow, err := h.rows.teamRowOf(r.Context(), team)
+	teamRow, err := h.teamRowOf(r.Context(), team)
 	if err != nil {
 		h.internalError(w, r, err)
 		return

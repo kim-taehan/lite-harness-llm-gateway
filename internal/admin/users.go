@@ -329,7 +329,7 @@ func (h *Handlers) userInfo(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	userRows, err := h.rows.userRows(ctx, []auth.User{user})
+	userRows, err := h.userRows(ctx, []auth.User{user})
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -340,7 +340,7 @@ func (h *Handlers) userInfo(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	teamRows, _, err := h.rows.teamRows(ctx, teams)
+	teamRows, _, err := h.teamRows(ctx, teams)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -362,7 +362,7 @@ func (h *Handlers) userKeys(ctx context.Context, userID string) ([]row, error) {
 	if err != nil {
 		return nil, err
 	}
-	return h.rows.keyRows(ctx, page.Items)
+	return h.keyRows(ctx, page.Items)
 }
 
 func (h *Handlers) adminUserInfo(w http.ResponseWriter, r *http.Request) {
@@ -370,7 +370,7 @@ func (h *Handlers) adminUserInfo(w http.ResponseWriter, r *http.Request) {
 	caller := principal(ctx)
 	var userInfo any
 	if user, err := h.users.Find(ctx, caller.UserID); err == nil {
-		userRows, err := h.rows.userRows(ctx, []auth.User{user})
+		userRows, err := h.userRows(ctx, []auth.User{user})
 		if err != nil {
 			h.internalError(w, r, err)
 			return
@@ -385,7 +385,7 @@ func (h *Handlers) adminUserInfo(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	teamRows, _, err := h.rows.teamRows(ctx, teams)
+	teamRows, _, err := h.teamRows(ctx, teams)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -431,7 +431,7 @@ func (h *Handlers) userInfoV2(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	userRows, err := h.rows.userRows(r.Context(), []auth.User{user})
+	userRows, err := h.userRows(r.Context(), []auth.User{user})
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -498,7 +498,7 @@ func (h *Handlers) listUsers(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	userRows, err := h.rows.userRows(r.Context(), result.Items)
+	userRows, err := h.userRows(r.Context(), result.Items)
 	if err != nil {
 		h.internalError(w, r, err)
 		return

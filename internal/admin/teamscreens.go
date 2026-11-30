@@ -123,7 +123,7 @@ func (h *Handlers) teamPermissionsUpdate(w http.ResponseWriter, r *http.Request)
 		h.internalError(w, r, err)
 		return
 	}
-	teamRow, err := h.rows.teamRowOf(r.Context(), team)
+	teamRow, err := h.teamRowOf(r.Context(), team)
 	if err != nil {
 		h.internalError(w, r, err)
 		return

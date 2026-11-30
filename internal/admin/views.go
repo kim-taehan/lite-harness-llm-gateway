@@ -84,12 +84,12 @@ func membershipRow(m auth.TeamMember, p limits.Policy) row {
 }
 
 // membershipRows 는 팀원들의 한도를 쿼리 한 번으로 읽어 만든 team_memberships 행들이다
-func (b rows) membershipRows(ctx context.Context, members []auth.TeamMember) ([]row, error) {
+func (h *Handlers) membershipRows(ctx context.Context, members []auth.TeamMember) ([]row, error) {
 	targets := make([]string, len(members))
 	for i, m := range members {
 		targets[i] = limits.MemberTarget(m.TeamID, m.UserID)
 	}
-	policies, err := b.limits.Find(ctx, limits.ScopeTeamMember, targets)
+	policies, err := h.limits.Find(ctx, limits.ScopeTeamMember, targets)
 	if err != nil {
 		return nil, err
 	}
@@ -135,23 +135,17 @@ func userRow(u auth.User, teamIDs []string, p limits.Policy) row {
 	}
 }
 
-// rows 는 목록 단위로 팀원·한도를 한 번씩만 읽어 행을 만든다(N+1 방지)
-type rows struct {
-	teams  *auth.Teams
-	users  *auth.Users
-	limits *limits.Policies
-}
-
-func (b rows) teamRows(ctx context.Context, teams []auth.Team) ([]row, map[string][]auth.TeamMember, error) {
+// teamRows·userRows·keyRows·membershipRows 는 목록 단위로 팀원·한도를 한 번씩만 읽어 행을 만든다(N+1 방지)
+func (h *Handlers) teamRows(ctx context.Context, teams []auth.Team) ([]row, map[string][]auth.TeamMember, error) {
 	ids := make([]string, len(teams))
 	for i, t := range teams {
 		ids[i] = t.TeamID
 	}
-	members, err := b.teams.Members(ctx, ids)
+	members, err := h.teams.Members(ctx, ids)
 	if err != nil {
 		return nil, nil, err
 	}
-	policies, err := b.limits.Find(ctx, limits.ScopeTeam, ids)
+	policies, err := h.limits.Find(ctx, limits.ScopeTeam, ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -162,24 +156,24 @@ func (b rows) teamRows(ctx context.Context, teams []auth.Team) ([]row, map[strin
 	return result, members, nil
 }
 
-func (b rows) teamRowOf(ctx context.Context, t auth.Team) (row, error) {
-	r, _, err := b.teamRows(ctx, []auth.Team{t})
+func (h *Handlers) teamRowOf(ctx context.Context, t auth.Team) (row, error) {
+	r, _, err := h.teamRows(ctx, []auth.Team{t})
 	if err != nil {
 		return nil, err
 	}
 	return r[0], nil
 }
 
-func (b rows) userRows(ctx context.Context, users []auth.User) ([]row, error) {
+func (h *Handlers) userRows(ctx context.Context, users []auth.User) ([]row, error) {
 	ids := make([]string, len(users))
 	for i, u := range users {
 		ids[i] = u.UserID
 	}
-	teamIDs, err := b.users.TeamIDs(ctx, ids)
+	teamIDs, err := h.users.TeamIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
-	policies, err := b.limits.Find(ctx, limits.ScopeUser, ids)
+	policies, err := h.limits.Find(ctx, limits.ScopeUser, ids)
 	if err != nil {
 		return nil, err
 	}

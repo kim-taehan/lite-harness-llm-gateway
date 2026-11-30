@@ -64,12 +64,12 @@ func keyStatus(k auth.Key, now time.Time) string {
 	}
 }
 
-func (b rows) keyRows(ctx context.Context, keys []auth.Key) ([]row, error) {
+func (h *Handlers) keyRows(ctx context.Context, keys []auth.Key) ([]row, error) {
 	ids := make([]string, len(keys))
 	for i, k := range keys {
 		ids[i] = k.Token
 	}
-	policies, err := b.limits.Find(ctx, limits.ScopeKey, ids)
+	policies, err := h.limits.Find(ctx, limits.ScopeKey, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -80,8 +80,8 @@ func (b rows) keyRows(ctx context.Context, keys []auth.Key) ([]row, error) {
 	return result, nil
 }
 
-func (b rows) keyRowOf(ctx context.Context, k auth.Key) (row, error) {
-	r, err := b.keyRows(ctx, []auth.Key{k})
+func (h *Handlers) keyRowOf(ctx context.Context, k auth.Key) (row, error) {
+	r, err := h.keyRows(ctx, []auth.Key{k})
 	if err != nil {
 		return nil, err
 	}

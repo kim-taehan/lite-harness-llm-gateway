@@ -60,12 +60,12 @@ func (h *Handlers) beforeReader(table string) beforeValue {
 	switch table {
 	case auditKeyTable:
 		// id 가 해시가 아닌 별명이면 못 찾는다. 이전 값 없이 둔다
-		return beforeOf(h.keys.Find, auth.ErrKeyNotFound, func(ctx context.Context, k auth.Key) (any, error) { return h.rows.keyRowOf(ctx, k) })
+		return beforeOf(h.keys.Find, auth.ErrKeyNotFound, func(ctx context.Context, k auth.Key) (any, error) { return h.keyRowOf(ctx, k) })
 	case auditTeamTable:
-		return beforeOf(h.teams.Find, auth.ErrTeamNotFound, func(ctx context.Context, t auth.Team) (any, error) { return h.rows.teamRowOf(ctx, t) })
+		return beforeOf(h.teams.Find, auth.ErrTeamNotFound, func(ctx context.Context, t auth.Team) (any, error) { return h.teamRowOf(ctx, t) })
 	case auditUserTable:
 		return beforeOf(h.users.Find, auth.ErrUserNotFound, func(ctx context.Context, u auth.User) (any, error) {
-			return firstRow(h.rows.userRows(ctx, []auth.User{u}))
+			return firstRow(h.userRows(ctx, []auth.User{u}))
 		})
 	case auditModelTable:
 		return beforeOf(h.deployments.Find, inference.ErrDeploymentNotFound, func(_ context.Context, d inference.Deployment) (any, error) {
