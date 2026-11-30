@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"llm-gateway/internal/auth"
 	"llm-gateway/internal/core"
@@ -36,6 +37,18 @@ type newUserRequest struct {
 	TeamID    *string        `json:"team_id"`
 	Password  *string        `json:"password"`
 	limitFields
+	// 사용자와 함께 만드는 키(litellm auto_create_key, 기본 true). 키 예산은 사용자 예산과 따로 key_max_budget·key_budget_duration 이다
+	AutoCreateKey     *bool                `json:"auto_create_key"`
+	KeyAlias          *string              `json:"key_alias"`
+	Duration          *string              `json:"duration"`
+	KeyMaxBudget      core.Change[float64] `json:"key_max_budget"`
+	KeyBudgetDuration core.Change[string]  `json:"key_budget_duration"`
+}
+
+// keyPatch 는 함께 만드는 키의 한도다. litellm generate_key_helper_fn 처럼 속도·동시성·모델별 한도는 사용자와 같고 예산만 키 전용 칸이다
+func (req newUserRequest) keyPatch() limits.Patch {
+	return limits.Patch{MaxBudget: req.KeyMaxBudget, BudgetDuration: req.KeyBudgetDuration, TPMLimit: req.TPMLimit, TPDLimit: req.TPDLimit,
+		RPMLimit: req.RPMLimit, MaxParallelRequests: req.MaxParallelRequests, ModelBudgets: req.ModelMaxBudget}
 }
 
 func (req newUserRequest) validate(raw map[string]any) validationError {
@@ -67,28 +80,47 @@ func (h *Handlers) createUser(w http.ResponseWriter, r *http.Request) {
 	}
 	input := auth.NewUser{UserID: req.UserID, UserEmail: req.UserEmail, UserAlias: req.UserAlias, UserRole: req.UserRole,
 		Models: req.Models, Metadata: req.Metadata, TeamID: req.TeamID}
+	var expires *time.Time
+	if req.Duration != nil && *req.Duration != "" {
+		at, err := expiresAfter(*req.Duration, h.now().UTC())
+		if err != nil {
+			plainProxyError(500, err.Error()).Write(w) // /key/generate 와 같은 응답
+			return
+		}
+		expires = &at
+	}
 
 	var user auth.User
 	var teamIDs []string
 	var policy limits.Policy
+	var plain string
+	var key *auth.Key
 	err := h.db.InTx(r.Context(), func(ctx context.Context) error {
 		var err error
 		if user, teamIDs, err = h.users.Create(ctx, input); err != nil {
 			return err
 		}
-		policy, err = h.limits.Apply(ctx, limits.ScopeUser, user.UserID, req.patch())
+		if policy, err = h.limits.Apply(ctx, limits.ScopeUser, user.UserID, req.patch()); err != nil {
+			return err
+		}
+		if req.AutoCreateKey != nil && !*req.AutoCreateKey {
+			return nil // 대시보드는 false 를 보낸다
+		}
+		created, k, err := h.createKeyWithLimits(ctx, auth.NewKey{KeyAlias: nonEmpty(req.KeyAlias), UserID: &user.UserID, TeamID: req.TeamID,
+			Models: req.Models, Metadata: req.Metadata, KeyType: "default", Expires: expires, CreatedBy: principal(ctx).UserID}, req.keyPatch())
+		plain, key = created, &k
 		return err
 	})
 	if err != nil {
 		h.createUserFailed(w, r, err, req)
 		return
 	}
+	// NewUserResponse 는 키 발급 응답 모양을 겸한다. auto_create_key 가 false 면 litellm 처럼 key 가 빈 문자열이다
 	response := userRow(user, teamIDs, policy)
-	// NewUserResponse 는 키 발급 응답 모양을 겸한다. 우리는 사용자를 만들 때 키를 만들지 않아 늘 빈 문자열이다.
-	// 대시보드는 auto_create_key=false 를 보내 litellm 에서도 빈 문자열이지만, litellm 은 이 값을 빼면(기본 true) 키를 만들어 준다(차이)
-	response["key"] = ""
-	response["key_name"] = nil
-	response["expires"] = nil
+	response["key"], response["key_name"], response["expires"] = "", nil, nil
+	if key != nil {
+		response["key"], response["key_name"], response["expires"] = plain, key.KeyName, key.Expires
+	}
 	response["team_id"] = req.TeamID
 	core.WriteJSON(w, http.StatusOK, response)
 }
@@ -105,6 +137,8 @@ func (h *Handlers) createUserFailed(w http.ResponseWriter, r *http.Request, err 
 		proxyError(409, "User with email "+taken.Existing+" already exists").Write(w)
 	case errors.Is(err, auth.ErrTeamNotFound):
 		proxyError(400, "Team doesn't exist in db. Team="+derefOr(req.TeamID, "")+". Create team via `/team/new` call.").Write(w)
+	case errors.Is(err, auth.ErrKeyAliasTaken):
+		aliasTakenError(derefOr(req.KeyAlias, "")).Write(w) // 함께 만드는 키의 별칭(/key/generate 와 같은 응답)
 	default:
 		h.internalError(w, r, err)
 	}

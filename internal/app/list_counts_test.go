@@ -2,6 +2,44 @@ package app
 
 import "testing"
 
+// /user/new 는 litellm 처럼 auto_create_key 가 빠지면(기본 true) 그 사용자의 키를 함께 만든다.
+// 키는 사용자의 모델·팀·속도 한도를 그대로 받고 예산만 key_max_budget 이다. false 면(대시보드) 만들지 않는다
+func TestUserNew_AutoCreatesKeyLikeLitellm(t *testing.T) {
+	h, _, pool := testGateway(t)
+	api := apiClient{t: t, h: h}
+	api.ok("POST", "/team/new", map[string]any{"team_id": "t1"})
+	created := api.ok("POST", "/user/new", map[string]any{"user_id": "kim", "team_id": "t1", "models": []string{"m1"}, "rpm_limit": 7,
+		"max_budget": 100, "key_max_budget": 5, "key_alias": "kim-key", "duration": "30d"})
+	plain, _ := created["key"].(string)
+	if len(plain) < 10 || plain[:3] != "sk-" || created["key_name"] != "sk-..."+plain[len(plain)-4:] || created["expires"] == nil {
+		t.Fatalf("함께 만든 키 = %v", created)
+	}
+	keys := api.ok("GET", "/key/list?return_full_object=true&user_id=kim", nil)["keys"].([]any)
+	if len(keys) != 1 {
+		t.Fatalf("키 목록 = %v", keys)
+	}
+	key := keys[0].(map[string]any)
+	if key["key_alias"] != "kim-key" || key["team_id"] != "t1" || key["rpm_limit"] != 7.0 || key["max_budget"] != 5.0 ||
+		len(key["models"].([]any)) != 1 {
+		t.Errorf("키 내용 = %v", key)
+	}
+	if rec := (browser{t: t, h: h}).do("GET", "/key/info?key="+plain, nil, map[string]string{"Authorization": "Bearer " + plain}); rec.Code != 200 {
+		t.Errorf("함께 만든 키로 인증되지 않는다: %d %s", rec.Code, rec.Body)
+	}
+
+	if none := api.ok("POST", "/user/new", map[string]any{"user_id": "lee", "auto_create_key": false}); none["key"] != "" || none["key_name"] != nil {
+		t.Errorf("auto_create_key=false = %v", none)
+	}
+	// 키를 못 만들면(별칭이 이미 있음) 사용자도 만들지 않는다
+	if status, _ := api.do("POST", "/user/new", map[string]any{"user_id": "park", "key_alias": "kim-key"}); status != 400 {
+		t.Errorf("별칭 충돌 = %d", status)
+	}
+	var parks int
+	if err := pool.QueryRow(t.Context(), "SELECT count(*) FROM app_user WHERE user_id = 'park'").Scan(&parks); err != nil || parks != 0 {
+		t.Errorf("키를 못 만들었는데 사용자가 남았다: %d %v", parks, err)
+	}
+}
+
 // 키 목록의 spend·max_budget 정렬: 사용액이 없으면 0, 예산이 없으면 가장 큰 값(PostgreSQL 의 NULL 과 같다)
 func TestKeyList_SortsBySpendAndMaxBudget(t *testing.T) {
 	h, _, pool := testGateway(t)
@@ -46,7 +84,7 @@ func TestLists_ShowKeyCountsAndSortUsersBySpend(t *testing.T) {
 	api := apiClient{t: t, h: h}
 	api.ok("POST", "/team/new", map[string]any{"team_id": "t1"})
 	for _, u := range []string{"a", "b", "c"} {
-		api.ok("POST", "/user/new", map[string]any{"user_id": u})
+		api.ok("POST", "/user/new", map[string]any{"user_id": u, "auto_create_key": false}) // 대시보드처럼 키 없이
 	}
 	api.ok("POST", "/key/generate", map[string]any{"user_id": "b", "team_id": "t1"})
 	api.ok("POST", "/key/generate", map[string]any{"user_id": "b"})
