@@ -56,7 +56,7 @@ type Login struct {
 	keys      *loginKeys
 	master    MasterKey   // 대시보드 관리자 로그인과 token JWT 서명
 	oidc      *oidcClient // 로그인 방식에 sso 를 고르지 않았으면 nil
-	groups    GroupMapping
+	groupSync groupSync   // SSO 로그인 때 그룹으로 팀·관리자를 맞춘다
 	users     *Users
 	teams     *Teams
 	publicURL string
@@ -85,7 +85,8 @@ type LoginDeps struct {
 
 // NewLogin 은 로그인 방식에 sso 를 골랐으면 Keycloak 설정을 읽는다. 설정이 없거나 닿지 않으면 기동을 멈춘다
 func NewLogin(ctx context.Context, d LoginDeps) (*Login, error) {
-	l := &Login{methods: d.Methods, flows: newCLIFlows(d.Now), gate: passwordGate{users: d.Users, attempts: newLoginAttempts(d.Now)}, keys: newLoginKeys(d.Master), master: d.Master, groups: d.Groups, users: d.Users, teams: d.Teams,
+	l := &Login{methods: d.Methods, flows: newCLIFlows(d.Now), gate: passwordGate{users: d.Users, attempts: newLoginAttempts(d.Now)}, keys: newLoginKeys(d.Master), master: d.Master, users: d.Users, teams: d.Teams,
+		groupSync: groupSync{groups: d.Groups, users: d.Users, teams: d.Teams, logger: d.Logger},
 		publicURL: strings.TrimRight(d.OIDC.PublicURL, "/"), proxies: d.Proxies, events: d.Events, now: d.Now, logger: d.Logger}
 	if d.Methods.SSO {
 		if d.OIDC.Issuer == "" || d.OIDC.ClientID == "" || d.OIDC.PublicURL == "" {
@@ -221,7 +222,7 @@ func (l *Login) ssoUser(w http.ResponseWriter, r *http.Request, verifier string)
 	}
 	user, err := l.users.upsertSSOUser(r.Context(), claims)
 	if err == nil {
-		user, err = l.syncGroups(r, user, claims)
+		user, err = l.groupSync.apply(r.Context(), user, claims.Raw, func(values map[string]any) { l.record(r, "group_sync", user.UserID, values) })
 	}
 	switch {
 	case errors.Is(err, errSSOSubjectMismatch):
