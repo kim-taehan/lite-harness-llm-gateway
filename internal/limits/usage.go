@@ -41,6 +41,12 @@ type UsageEvent struct {
 	Body             *RequestBody // 본문 저장을 켰을 때만 있다(request_body 에 같은 배치로 쓴다)
 }
 
+// subject 는 이 사용량이 쌓일 대상들이다. 요청이 들어올 때 Gate.Admit 이 한도를 본 Subject 와 같은 값이다
+func (e UsageEvent) subject() Subject {
+	return Subject{KeyToken: e.KeyToken, TeamID: e.TeamID, UserID: e.UserID, ProjectID: e.ProjectID, OrganizationID: e.OrganizationID,
+		EndUserID: e.EndUserID, Tags: e.Tags, Model: e.Model}
+}
+
 // UsageOptions 는 배치 설정이다(설계 11.1 GATEWAY_USAGE_*)
 type UsageOptions struct {
 	BatchSize     int
@@ -149,19 +155,14 @@ func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
 			rows[i] = []any{e.RequestID, e.CreatedAt, nullable(e.KeyToken), nullable(e.UserID), nullable(e.TeamID), e.Model, nullable(e.DeploymentID),
 				e.PromptTokens, e.CompletionTokens, source, e.Cost, e.Status, e.HTTPStatus, nullable(e.ErrorCode), e.LatencyMS, e.TTFTMS}
 			if e.Cost > 0 {
-				for scope, id := range map[Scope]string{ScopeKey: e.KeyToken, ScopeTeam: e.TeamID, ScopeUser: e.UserID,
-					ScopeTeamMember: MemberTarget(e.TeamID, e.UserID), ScopeEndUser: e.EndUserID, ScopeProject: e.ProjectID, ScopeOrganization: e.OrganizationID} {
-					if id != "" {
-						spend[[2]string{string(scope), id}] += e.Cost
-						modelSpend[[3]string{string(scope), id, e.Model}] += e.Cost
-					}
+				// 사용액은 한도를 본 대상과 같은 목록에 쌓는다(범위를 더하면 Subject.targets 한 곳만 고친다)
+				for _, t := range e.subject().targets() {
+					spend[[2]string{string(t.scope), t.id}] += e.Cost
+					modelSpend[[3]string{string(t.scope), t.id, e.Model}] += e.Cost
 				}
+				// 프로바이더 예산은 요청 단위 한도가 아니라 배포를 고를 때 보므로 사용액에만 쌓는다
 				if e.Provider != "" {
 					spend[[2]string{string(ScopeProvider), e.Provider}] += e.Cost
-				}
-				for _, tag := range e.Tags {
-					spend[[2]string{string(ScopeTag), tag}] += e.Cost
-					modelSpend[[3]string{string(ScopeTag), tag, e.Model}] += e.Cost
 				}
 			}
 		}
