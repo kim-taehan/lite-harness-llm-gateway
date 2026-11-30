@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"maps"
 	"net/http"
 	"time"
 
@@ -11,18 +12,21 @@ import (
 
 // 계정·사용량 화면 API(K 9장). 데스크탑 계정 화면과 대시보드 사용량 화면이 부른다
 
+// usageCounts 는 사용량 행들이 같이 쓰는 칸(사용액·토큰·요청 수)이다. extra 의 칸을 더한 새 행을 돌려준다
+func usageCounts(m limits.Metrics, extra row) row {
+	r := row{"spend": m.Spend, "prompt_tokens": m.PromptTokens, "completion_tokens": m.CompletionTokens, "total_tokens": m.Tokens(),
+		"api_requests": m.Requests(), "successful_requests": m.SuccessfulRequests, "failed_requests": m.FailedRequests}
+	maps.Copy(r, extra)
+	return r
+}
+
 func metricsRow(m limits.Metrics) row {
 	// litellm SpendMetrics 의 모든 칸. 우리가 세지 않는 칸(캐시·압축·PTU 등)은 0 이다
-	return row{
-		"spend": m.Spend, "flat_cost": 0.0, "ptu_hours": 0.0,
-		"prompt_tokens": m.PromptTokens, "completion_tokens": m.CompletionTokens,
-		"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "compression_saved_tokens": 0,
+	return usageCounts(m, row{
+		"flat_cost": 0.0, "ptu_hours": 0.0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "compression_saved_tokens": 0,
 		"compression_savings_spend": 0.0, "prompt_caching_savings_spend": 0.0, "gateway_injected_caching_savings_spend": 0.0,
-		"autorouter_savings_spend": 0.0, "total_tokens": m.Tokens(),
-		"successful_requests": m.SuccessfulRequests, "failed_requests": m.FailedRequests,
-		"api_requests":           m.Requests(),
-		"total_response_time_ms": m.TotalResponseTimeMS, "timed_requests": m.TimedRequests,
-	}
+		"autorouter_savings_spend": 0.0, "total_response_time_ms": m.TotalResponseTimeMS, "timed_requests": m.TimedRequests,
+	})
 }
 
 // dailyActivity 는 litellm /user/daily/activity 다. 비관리자는 자기 것만 본다

@@ -48,11 +48,9 @@ func organizationRow(o auth.Organization, policy limits.Policy, teams []string, 
 		"teams": teamRows, "users": nil, "members": memberRows, "object_permission": nil,
 	}
 	if policy.HasLimits() {
-		r["litellm_budget_table"] = row{
-			"budget_id": o.OrganizationID, "max_budget": policy.MaxBudget, "soft_budget": policy.SoftBudget, "tpm_limit": policy.TPMLimit,
-			"rpm_limit": policy.RPMLimit, "tpd_limit": policy.TPDLimit, "max_parallel_requests": policy.MaxParallelRequests,
-			"budget_duration": policy.BudgetDuration, "model_max_budget": modelBudgetsView(policy.ModelBudgets),
-		}
+		table := budgetTable(policy)
+		table["budget_id"] = o.OrganizationID
+		r["litellm_budget_table"] = table
 	}
 	return r
 }
@@ -100,10 +98,7 @@ func (h *Handlers) listOrganizations(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	if rows == nil {
-		rows = []row{}
-	}
-	core.WriteJSON(w, http.StatusOK, rows)
+	core.WriteJSON(w, http.StatusOK, nonNilRows(rows))
 }
 
 func (h *Handlers) organizationInfo(w http.ResponseWriter, r *http.Request) {

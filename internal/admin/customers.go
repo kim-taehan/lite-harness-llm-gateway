@@ -21,14 +21,11 @@ type customerRequest struct {
 }
 
 func customerRow(c limits.Customer, p limits.Policy) row {
+	table := budgetTable(p)
+	table["budget_reset_at"] = utc(p.BudgetResetAt)
 	return row{
 		"user_id": c.UserID, "alias": c.Alias, "blocked": c.Blocked, "spend": p.Spend,
-		"allowed_model_region": nil, "default_model": nil, "budget_id": nil,
-		"litellm_budget_table": row{
-			"max_budget": p.MaxBudget, "soft_budget": p.SoftBudget, "tpm_limit": p.TPMLimit, "rpm_limit": p.RPMLimit, "tpd_limit": p.TPDLimit,
-			"max_parallel_requests": p.MaxParallelRequests, "budget_duration": p.BudgetDuration, "budget_reset_at": utc(p.BudgetResetAt),
-			"model_max_budget": modelBudgetsView(p.ModelBudgets),
-		},
+		"allowed_model_region": nil, "default_model": nil, "budget_id": nil, "litellm_budget_table": table,
 	}
 }
 
@@ -154,10 +151,7 @@ func (h *Handlers) listCustomers(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	if rows == nil {
-		rows = []row{}
-	}
-	core.WriteJSON(w, http.StatusOK, rows)
+	core.WriteJSON(w, http.StatusOK, nonNilRows(rows))
 }
 
 // userIDs 는 {"user_ids": [...]} 본문이다. 없으면 FastAPI 와 같은 422 를 쓴다

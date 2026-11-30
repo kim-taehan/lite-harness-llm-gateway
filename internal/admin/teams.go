@@ -282,10 +282,8 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 		errs.write(w)
 		return
 	}
-	teamMissing := func() {
-		detailError(404, "Team doesn't exist in db. Team="+*req.TeamID+". Create team via `/team/new` call.").Write(w)
-	}
-	if !h.authorizeTeamMemberWrite(w, r, "/team/member_add", *req.TeamID, teamMissing) || !h.mayAddMembers(w, r, refs) {
+	onTeamMissing := func() { teamMissing(w, *req.TeamID) }
+	if !h.authorizeTeamMemberWrite(w, r, "/team/member_add", *req.TeamID, onTeamMissing) || !h.mayAddMembers(w, r, refs) {
 		return
 	}
 	team, added, err := h.teams.AddMembers(r.Context(), *req.TeamID, refs, single)
@@ -295,7 +293,7 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		h.writeAddedMembers(w, r, team, added)
 	case errors.Is(err, auth.ErrTeamNotFound):
-		detailError(404, "Team doesn't exist in db. Team="+*req.TeamID+". Create team via `/team/new` call.").Write(w)
+		teamMissing(w, *req.TeamID)
 	case errors.As(err, &already):
 		// 중복 멤버만 litellm 에서 (A) 모양이고 type·param 이 다르다
 		core.ProxyError{Status: 400, Message: alreadyMessage(already), Type: "team_member_already_in_team", Param: "member"}.Write(w)
@@ -383,9 +381,8 @@ func (h *Handlers) deleteMember(w http.ResponseWriter, r *http.Request) {
 		errs.write(w)
 		return
 	}
-	// litellm 은 여기서 팀이 없으면 404 가 아니라 400 이다
-	teamMissing := func() { detailError(400, "Team id="+*req.TeamID+" does not exist in db").Write(w) }
-	if !h.authorizeTeamMemberWrite(w, r, "/team/member_delete", *req.TeamID, teamMissing) {
+	onTeamMissing := func() { teamNotInDB(w, *req.TeamID) }
+	if !h.authorizeTeamMemberWrite(w, r, "/team/member_delete", *req.TeamID, onTeamMissing) {
 		return
 	}
 	var team auth.Team
@@ -403,8 +400,7 @@ func (h *Handlers) deleteMember(w http.ResponseWriter, r *http.Request) {
 	case err == nil:
 		h.writeTeam(w, r, team)
 	case errors.Is(err, auth.ErrTeamNotFound):
-		// litellm 은 여기서 404 가 아니라 400 이다
-		detailError(400, "Team id="+*req.TeamID+" does not exist in db").Write(w)
+		teamNotInDB(w, *req.TeamID)
 	case errors.Is(err, auth.ErrNotMember):
 		detailError(400, "User not found in team").Write(w)
 	default:
@@ -478,9 +474,9 @@ func (h *Handlers) updateMember(w http.ResponseWriter, r *http.Request) {
 		errs.write(w)
 		return
 	}
-	teamMissing := func() { detailError(400, "Team id="+*req.TeamID+" does not exist in db").Write(w) }
+	onTeamMissing := func() { teamNotInDB(w, *req.TeamID) }
 	// 거부 문구의 route 가 member_delete 로 찍히는 것은 litellm 원본 버그다(H 3.7). 대시보드가 보이는 문구라 그대로 둔다
-	if !h.authorizeTeamMemberWrite(w, r, "/team/member_delete", *req.TeamID, teamMissing) {
+	if !h.authorizeTeamMemberWrite(w, r, "/team/member_delete", *req.TeamID, onTeamMissing) {
 		return
 	}
 	var userID string
@@ -499,7 +495,7 @@ func (h *Handlers) updateMember(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &invalid):
 		detailError(400, invalid.Message).Write(w)
 	case errors.Is(err, auth.ErrTeamNotFound):
-		detailError(400, "Team id="+*req.TeamID+" does not exist in db").Write(w)
+		teamNotInDB(w, *req.TeamID)
 	case errors.Is(err, auth.ErrNotMember):
 		detailError(400, fmt.Sprintf("User id doesn't exist in team table. Data=user_id=%s, user_email=%s",
 			derefOr(req.UserID, "None"), derefOr(req.UserEmail, "None"))).Write(w)

@@ -434,12 +434,7 @@ func totalsRow(m limits.Metrics) row {
 
 // keySpendRow 는 KeySpendActivityRow 다. metrics 는 litellm KeySpendMetrics 의 9칸이다
 func keySpendRow(token string, m limits.Metrics, c activityContext) row {
-	return row{"api_key": token, "metadata": c.keys[token], "metrics": row{
-		"spend": m.Spend, "prompt_tokens": m.PromptTokens, "completion_tokens": m.CompletionTokens,
-		"total_tokens": m.Tokens(), "api_requests": m.Requests(),
-		"successful_requests": m.SuccessfulRequests, "failed_requests": m.FailedRequests,
-		"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0,
-	}}
+	return row{"api_key": token, "metadata": c.keys[token], "metrics": usageCounts(m, row{"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0})}
 }
 
 // byKey 는 기간 동안 키별 합계를 spend 내림차순(같으면 해시 순)으로 낸다
@@ -608,9 +603,7 @@ func (h *Handlers) writeUserActivity(w http.ResponseWriter, r *http.Request, row
 		if id != "" {
 			userID = id
 		}
-		out = append(out, row{"user_id": userID, "user_email": u.UserEmail, "user_alias": u.UserAlias, "spend": m.Spend,
-			"prompt_tokens": m.PromptTokens, "completion_tokens": m.CompletionTokens, "total_tokens": m.Tokens(),
-			"api_requests": m.Requests(), "successful_requests": m.SuccessfulRequests, "failed_requests": m.FailedRequests})
+		out = append(out, usageCounts(*m, row{"user_id": userID, "user_email": u.UserEmail, "user_alias": u.UserAlias}))
 	}
 	writeJSON(w, row{"users": out, "total_users": len(ids), "offset": offset, "limit": limit})
 }
@@ -638,7 +631,7 @@ func (h *Handlers) teamSpendByUser(w http.ResponseWriter, r *http.Request) {
 	type pair struct{ team, user string }
 	sums := map[pair]*limits.Metrics{}
 	for _, a := range rows {
-		limits.Accumulate(sums, pair{deref(a.TeamID), deref(a.UserID)}, a.Metrics)
+		limits.Accumulate(sums, pair{derefOr(a.TeamID, ""), derefOr(a.UserID, "")}, a.Metrics)
 	}
 	pairs := make([]pair, 0, len(sums))
 	var userIDs []string
@@ -661,19 +654,10 @@ func (h *Handlers) teamSpendByUser(w http.ResponseWriter, r *http.Request) {
 	results := make([]row, 0, len(pairs))
 	for _, p := range pairs {
 		m, u := sums[p], byID[p.user]
-		results = append(results, row{"team_id": p.team, "team_alias": aliases[p.team], "user_id": p.user, "user_email": u.UserEmail,
-			"user_alias": u.UserAlias, "spend": m.Spend, "prompt_tokens": m.PromptTokens, "completion_tokens": m.CompletionTokens,
-			"total_tokens": m.Tokens(), "api_requests": m.Requests(),
-			"successful_requests": m.SuccessfulRequests, "failed_requests": m.FailedRequests})
+		results = append(results, usageCounts(*m, row{"team_id": p.team, "team_alias": aliases[p.team], "user_id": p.user, "user_email": u.UserEmail,
+			"user_alias": u.UserAlias}))
 	}
 	writeJSON(w, row{"start_date": start.Format(time.DateOnly), "end_date": end.Format(time.DateOnly), "results": results})
 }
 
 func writeJSON(w http.ResponseWriter, v any) { core.WriteJSON(w, http.StatusOK, v) }
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
-}

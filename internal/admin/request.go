@@ -156,13 +156,7 @@ func queryString(r *http.Request, name string) *string {
 
 // queryList 는 쉼표로 이은 목록이다(litellm user_ids 등)
 func queryList(r *http.Request, name string) []string {
-	var result []string
-	for _, part := range strings.Split(r.URL.Query().Get(name), ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			result = append(result, p)
-		}
-	}
-	return result
+	return splitIDs(r.URL.Query().Get(name))
 }
 
 // litellm 은 dict 를 담은 HTTPException 을 ProxyException 으로 감쌀 때 message 를 파이썬 repr 문자열로 만든다.

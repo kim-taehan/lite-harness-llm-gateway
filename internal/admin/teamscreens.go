@@ -27,6 +27,11 @@ func teamMissing(w http.ResponseWriter, teamID string) {
 	detailError(404, "Team doesn't exist in db. Team="+teamID+". Create team via `/team/new` call.").Write(w)
 }
 
+// teamNotInDB 는 팀원 삭제·수정에서 팀이 없을 때다. litellm 은 여기서 404 가 아니라 400 이고 문구도 다르다
+func teamNotInDB(w http.ResponseWriter, teamID string) {
+	detailError(400, "Team id="+teamID+" does not exist in db").Write(w)
+}
+
 // availableTeams 는 스스로 가입할 수 있는 팀이다. litellm 은 config 파일의 available_teams 에서만 정하고 우리는 그 설정이 없어 늘 빈 목록이다
 func (h *Handlers) availableTeams(w http.ResponseWriter, _ *http.Request) {
 	core.WriteJSON(w, http.StatusOK, []any{})
@@ -63,9 +68,7 @@ func (h *Handlers) teamForAdmin(w http.ResponseWriter, r *http.Request, teamID s
 func (h *Handlers) teamPermissionsList(w http.ResponseWriter, r *http.Request) {
 	teamID := r.URL.Query().Get("team_id")
 	// litellm 문구의 route 가 /team/member_add 로 박혀 있다(I 2.4). 대시보드가 보이는 문구라 그대로 둔다
-	denied := func() {
-		detailError(403, "Call not allowed. User not proxy admin OR team admin. route=/team/member_add, team_id="+teamID).Write(w)
-	}
+	denied := func() { notTeamAdmin("/team/member_add", teamID).Write(w) }
 	p := principal(r.Context())
 	var team auth.Team
 	if p.CanViewAll() {
@@ -111,9 +114,7 @@ func (h *Handlers) teamPermissionsUpdate(w http.ResponseWriter, r *http.Request)
 		errs.write(w)
 		return
 	}
-	denied := func() {
-		detailError(403, "Call not allowed. User not proxy admin OR team admin. route=/team/permissions_update, team_id="+*req.TeamID).Write(w)
-	}
+	denied := func() { notTeamAdmin("/team/permissions_update", *req.TeamID).Write(w) }
 	if _, ok := h.teamForAdmin(w, r, *req.TeamID, denied); !ok {
 		return
 	}

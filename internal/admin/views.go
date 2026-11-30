@@ -76,9 +76,9 @@ func membershipRow(m auth.TeamMember, p limits.Policy) row {
 		"litellm_budget_table": nil}
 	if p.HasLimits() {
 		result["budget_id"], result["budget_source"] = target, "member"
-		result["litellm_budget_table"] = row{"budget_id": target, "soft_budget": p.SoftBudget, "max_budget": p.MaxBudget,
-			"max_parallel_requests": p.MaxParallelRequests, "tpm_limit": p.TPMLimit, "rpm_limit": p.RPMLimit, "model_max_budget": nil,
-			"budget_duration": p.BudgetDuration, "budget_reset_at": utc(p.BudgetResetAt), "allowed_models": nil}
+		table := budgetTable(p)
+		table["budget_id"], table["budget_reset_at"], table["model_max_budget"], table["allowed_models"] = target, utc(p.BudgetResetAt), nil, nil
+		result["litellm_budget_table"] = table
 	}
 	return result
 }
@@ -195,6 +195,12 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// budgetTable 은 litellm_budget_table(LiteLLM_BudgetTable)의 공통 칸이다. 화면마다 다른 칸(budget_id·budget_reset_at)은 부르는 쪽이 더한다
+func budgetTable(p limits.Policy) row {
+	return row{"max_budget": p.MaxBudget, "soft_budget": p.SoftBudget, "tpm_limit": p.TPMLimit, "rpm_limit": p.RPMLimit, "tpd_limit": p.TPDLimit,
+		"max_parallel_requests": p.MaxParallelRequests, "budget_duration": p.BudgetDuration, "model_max_budget": modelBudgetsView(p.ModelBudgets)}
 }
 
 func utc(t *time.Time) *time.Time {

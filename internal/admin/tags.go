@@ -30,11 +30,7 @@ func tagRow(t limits.Tag, p limits.Policy) row {
 		"created_at": isoTime(t.CreatedAt), "updated_at": isoTime(t.UpdatedAt), "created_by": t.CreatedBy, "updated_by": t.UpdatedBy,
 	}
 	if p.HasLimits() {
-		r["litellm_budget_table"] = row{
-			"max_budget": p.MaxBudget, "soft_budget": p.SoftBudget, "tpm_limit": p.TPMLimit, "rpm_limit": p.RPMLimit, "tpd_limit": p.TPDLimit,
-			"max_parallel_requests": p.MaxParallelRequests, "budget_duration": p.BudgetDuration,
-			"model_max_budget": modelBudgetsView(p.ModelBudgets),
-		}
+		r["litellm_budget_table"] = budgetTable(p)
 	}
 	return r
 }

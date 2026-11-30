@@ -59,77 +59,28 @@ func scrubbedJSON(value any) any {
 func (h *Handlers) beforeReader(table string) beforeValue {
 	switch table {
 	case auditKeyTable:
-		return func(ctx context.Context, id string) (any, error) {
-			key, err := h.keys.Find(ctx, id) // id 가 해시가 아닌 별명이면 못 찾는다. 이전 값 없이 둔다
-			if errors.Is(err, auth.ErrKeyNotFound) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return h.rows.keyRowOf(ctx, key)
-		}
+		// id 가 해시가 아닌 별명이면 못 찾는다. 이전 값 없이 둔다
+		return beforeOf(h.keys.Find, auth.ErrKeyNotFound, func(ctx context.Context, k auth.Key) (any, error) { return h.rows.keyRowOf(ctx, k) })
 	case auditTeamTable:
-		return func(ctx context.Context, id string) (any, error) {
-			team, err := h.teams.Find(ctx, id)
-			if errors.Is(err, auth.ErrTeamNotFound) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return h.rows.teamRowOf(ctx, team)
-		}
+		return beforeOf(h.teams.Find, auth.ErrTeamNotFound, func(ctx context.Context, t auth.Team) (any, error) { return h.rows.teamRowOf(ctx, t) })
 	case auditUserTable:
-		return func(ctx context.Context, id string) (any, error) {
-			user, err := h.users.Find(ctx, id)
-			if errors.Is(err, auth.ErrUserNotFound) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			rows, err := h.rows.userRows(ctx, []auth.User{user})
-			if err != nil {
-				return nil, err
-			}
-			return rows[0], nil
-		}
+		return beforeOf(h.users.Find, auth.ErrUserNotFound, func(ctx context.Context, u auth.User) (any, error) {
+			return firstRow(h.rows.userRows(ctx, []auth.User{u}))
+		})
 	case auditModelTable:
-		return func(ctx context.Context, id string) (any, error) {
-			d, err := h.deployments.Find(ctx, id)
-			if errors.Is(err, inference.ErrDeploymentNotFound) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
+		return beforeOf(h.deployments.Find, inference.ErrDeploymentNotFound, func(_ context.Context, d inference.Deployment) (any, error) {
 			return deploymentRow(d), nil
-		}
+		})
 	case auditGuardrailTable:
 		return h.guardrailBefore
 	case auditOrganizationTable:
-		return func(ctx context.Context, id string) (any, error) {
-			org, err := h.organizations.Find(ctx, id)
-			if errors.Is(err, auth.ErrOrganizationNotFound) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return firstRow(h.organizationRows(ctx, []auth.Organization{org}))
-		}
+		return beforeOf(h.organizations.Find, auth.ErrOrganizationNotFound, func(ctx context.Context, o auth.Organization) (any, error) {
+			return firstRow(h.organizationRows(ctx, []auth.Organization{o}))
+		})
 	case auditProjectTable:
-		return func(ctx context.Context, id string) (any, error) {
-			project, err := h.projects.Find(ctx, id)
-			if errors.Is(err, auth.ErrProjectNotFound) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return firstRow(h.projectRows(ctx, []auth.Project{project}))
-		}
+		return beforeOf(h.projects.Find, auth.ErrProjectNotFound, func(ctx context.Context, p auth.Project) (any, error) {
+			return firstRow(h.projectRows(ctx, []auth.Project{p}))
+		})
 	case auditTagTable:
 		return func(ctx context.Context, id string) (any, error) {
 			found, err := h.tags.Find(ctx, []string{id})
@@ -143,20 +94,27 @@ func (h *Handlers) beforeReader(table string) beforeValue {
 			return rows[id], nil
 		}
 	case auditCustomerTable:
-		return func(ctx context.Context, id string) (any, error) {
-			customer, err := h.customers.Find(ctx, id)
-			if errors.Is(err, limits.ErrCustomerNotFound) {
-				return nil, nil
-			}
-			if err != nil {
-				return nil, err
-			}
-			return firstRow(h.customerRows(ctx, []limits.Customer{customer}))
-		}
+		return beforeOf(h.customers.Find, limits.ErrCustomerNotFound, func(ctx context.Context, c limits.Customer) (any, error) {
+			return firstRow(h.customerRows(ctx, []limits.Customer{c}))
+		})
 	case auditConfigTable:
 		return h.configBefore
 	}
 	return nil
+}
+
+// beforeOf 는 대상 하나를 찾아 행으로 바꾼다. 없으면(이미 지웠거나 id 가 다른 모양) 이전 값 없이 둔다
+func beforeOf[T any](find func(context.Context, string) (T, error), notFound error, toRow func(context.Context, T) (any, error)) beforeValue {
+	return func(ctx context.Context, id string) (any, error) {
+		v, err := find(ctx, id)
+		if errors.Is(err, notFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return toRow(ctx, v)
+	}
 }
 
 // firstRow 는 한 대상의 행 목록에서 첫 행이다

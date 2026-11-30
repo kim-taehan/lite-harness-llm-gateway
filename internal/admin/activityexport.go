@@ -77,18 +77,18 @@ func exportRecords(rows []limits.ActivityRow, c activityContext, entity, exportT
 	}
 	groups := map[string]*group{}
 	for _, a := range rows {
-		entityID := deref(a.UserID)
+		entityID := derefOr(a.UserID, "")
 		if entity == entityTeam {
-			entityID = deref(a.TeamID)
+			entityID = derefOr(a.TeamID, "")
 		}
 		key := []string{a.Date, entityID}
 		switch exportType {
 		case "daily_with_keys":
-			key = append(key, deref(a.KeyToken))
+			key = append(key, derefOr(a.KeyToken, ""))
 		case "daily_with_models":
 			key = append(key, c.upstreamModel(a))
 		case "daily_with_users":
-			key = append(key, deref(a.UserID))
+			key = append(key, derefOr(a.UserID, ""))
 		}
 		id := strings.Join(key, "\x00")
 		if groups[id] == nil {
