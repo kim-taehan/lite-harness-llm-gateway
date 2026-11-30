@@ -377,15 +377,11 @@ func Run(stdout, stderr io.Writer) int {
 }
 
 func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
-	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	pool, err := openDB(ctx, cfg, logger)
 	if err != nil {
-		return fmt.Errorf("DB 연결 설정: %w", err)
+		return err
 	}
 	defer pool.Close()
-	// 기동 시 마이그레이션. 여러 대가 동시에 떠도 advisory lock 으로 한 대만 적용한다(설계 2장)
-	if err := core.Migrate(ctx, pool, logger); err != nil {
-		return fmt.Errorf("마이그레이션: %w", err)
-	}
 	db := core.NewDB(pool)
 	// 사용량 배치 쓰기. 종료 때 서버를 먼저 멈추고 채널을 비운 다음에야 DB 를 닫는다(설계 3.3 정상 종료 3·4번)
 	usage := limits.NewUsageRecorder(db, logger, usageOptions)
@@ -394,23 +390,7 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		return fmt.Errorf("카운터 저장소: %w", err)
 	}
 	defer closeCounters()
-	background, stopBackground := context.WithCancel(context.WithoutCancel(ctx))
-	// 백그라운드 job 은 루트 ctx 아래에서 띄우고, 종료 때 취소한 뒤 끝나길 기다린다. 그래야 DB 를 닫기 전에 멈춘다(설계 3.3)
-	var jobs sync.WaitGroup
-	defer func() {
-		stopBackground()
-		jobs.Wait()
-	}()
-	go usage.Run(background)
-	jobs.Go(func() { limits.NewPolicies(db, time.Now).RunBudgetResets(background, logger) })
-	jobs.Go(func() { limits.NewLogRetention(db, time.Now, requestLogRetention).Run(background, logger) })
-	if cfg.AuditRetention > 0 {
-		jobs.Go(func() {
-			admin.NewAuditRetention(db, time.Now, cfg.MasterKey.AuditChainKey(), cfg.AuditRetention).Run(background, logger)
-		})
-	} else {
-		logger.Warn("감사 기록을 영구 보관한다(GATEWAY_AUDIT_RETENTION_DAYS=0). 테이블이 계속 커진다")
-	}
+	defer startBackground(ctx, cfg, db, usage, logger)()
 	defer usage.Close()
 
 	id := newIdentity(db)
@@ -438,33 +418,40 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 		logger.Warn("IP 허용 목록이 비상 해제돼 있다(GATEWAY_ALLOWED_IPS_DISABLE). 목록을 고친 뒤 이 설정을 지우고 다시 띄운다")
 	}
 
-	serve := func() error { return server.Serve(listener) }
-	if cfg.TLSCertFile != "" {
-		certs, err := newCertReloader(cfg.TLSCertFile, cfg.TLSKeyFile, logger, time.Now)
-		if err != nil {
-			_ = listener.Close() // 기동을 멈추는 중이라 닫기 오류는 더 알릴 것이 없다
-			return err
-		}
-		if !strings.HasPrefix(cfg.SSO.PublicURL, "https://") {
-			logger.Warn("TLS 를 직접 종단하는데 GATEWAY_PUBLIC_URL 이 https 가 아니다. 로그인 뒤 이동 주소와 SSO 되돌림 주소가 평문으로 간다", "public_url", cfg.SSO.PublicURL)
-		}
-		server.TLSConfig = certs.tlsConfig()
-		serve = func() error { return server.ServeTLS(listener, "", "") }
-	} else {
-		logger.Warn("TLS 없이 평문으로 받는다. 앞단(nginx 등)에서 TLS 를 종단하지 않으면 비밀번호·키가 평문으로 오간다(GATEWAY_TLS_CERT_FILE·GATEWAY_TLS_KEY_FILE)")
+	serve, err := serveFunc(server, listener, cfg, logger)
+	if err != nil {
+		_ = listener.Close() // 기동을 멈추는 중이라 닫기 오류는 더 알릴 것이 없다
+		return err
 	}
+	return runUntilDone(ctx, server, serve, lifecycle, cancelRequests, cfg.DrainTimeout, logger)
+}
+
+// openDB 는 DB 연결 풀을 열고 마이그레이션한다. 여러 대가 동시에 떠도 advisory lock 으로 한 대만 적용한다(설계 2장)
+func openDB(ctx context.Context, cfg Config, logger *slog.Logger) (*pgxpool.Pool, error) {
+	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("DB 연결 설정: %w", err)
+	}
+	if err := core.Migrate(ctx, pool, logger); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("마이그레이션: %w", err)
+	}
+	return pool, nil
+}
+
+// runUntilDone 은 서버를 띄우고 ctx 가 끝나면(종료 신호) 정상 종료한다(설계 3.3): liveness 를 먼저 내리고,
+// 진행 중인 요청을 기다린 뒤(넘으면 취소하고) 닫는다. 서버가 먼저 멈추면 그 오류다
+func runUntilDone(ctx context.Context, server *http.Server, serve func() error, lifecycle *core.Lifecycle, cancelRequests context.CancelFunc, drain time.Duration, logger *slog.Logger) error {
 	served := make(chan error, 1)
 	go func() { served <- serve() }()
-
 	select {
 	case err := <-served:
 		return err
 	case <-ctx.Done():
 	}
-	// 설계 3.3 정상 종료: liveness 를 먼저 내리고, 진행 중인 요청을 기다린 뒤 닫는다
 	lifecycle.BeginShutdown()
-	logger.Info("종료 시작", "drain_timeout", cfg.DrainTimeout.String())
-	if err := shutdown(server, cfg.DrainTimeout, cancelRequests, logger); err != nil {
+	logger.Info("종료 시작", "drain_timeout", drain.String())
+	if err := shutdown(server, drain, cancelRequests, logger); err != nil {
 		return err
 	}
 	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
@@ -472,6 +459,44 @@ func serve(ctx context.Context, cfg Config, logger *slog.Logger) error {
 	}
 	logger.Info("종료")
 	return nil
+}
+
+// startBackground 는 백그라운드 작업(사용량 배치·예산 리셋·보관 기간 삭제)을 루트 ctx 아래에서 띄운다. 돌려주는 함수는 작업을 취소하고
+// 끝나길 기다린다. 그래야 DB 를 닫기 전에 멈춘다(설계 3.3). 사용량 배치는 usage.Close 가 따로 기다린다
+func startBackground(ctx context.Context, cfg Config, db *core.DB, usage *limits.UsageRecorder, logger *slog.Logger) (stop func()) {
+	background, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var jobs sync.WaitGroup
+	go usage.Run(background)
+	jobs.Go(func() { limits.NewPolicies(db, time.Now).RunBudgetResets(background, logger) })
+	jobs.Go(func() { limits.NewLogRetention(db, time.Now, requestLogRetention).Run(background, logger) })
+	if cfg.AuditRetention > 0 {
+		jobs.Go(func() {
+			admin.NewAuditRetention(db, time.Now, cfg.MasterKey.AuditChainKey(), cfg.AuditRetention).Run(background, logger)
+		})
+	} else {
+		logger.Warn("감사 기록을 영구 보관한다(GATEWAY_AUDIT_RETENTION_DAYS=0). 테이블이 계속 커진다")
+	}
+	return func() {
+		cancel()
+		jobs.Wait()
+	}
+}
+
+// serveFunc 는 서버를 띄우는 함수다. 인증서가 있으면 직접 TLS 를 종단하고(인증서 파일은 바뀌면 다시 읽는다), 없으면 평문이라 경고한다
+func serveFunc(server *http.Server, listener net.Listener, cfg Config, logger *slog.Logger) (func() error, error) {
+	if cfg.TLSCertFile == "" {
+		logger.Warn("TLS 없이 평문으로 받는다. 앞단(nginx 등)에서 TLS 를 종단하지 않으면 비밀번호·키가 평문으로 오간다(GATEWAY_TLS_CERT_FILE·GATEWAY_TLS_KEY_FILE)")
+		return func() error { return server.Serve(listener) }, nil
+	}
+	certs, err := newCertReloader(cfg.TLSCertFile, cfg.TLSKeyFile, logger, time.Now)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(cfg.SSO.PublicURL, "https://") {
+		logger.Warn("TLS 를 직접 종단하는데 GATEWAY_PUBLIC_URL 이 https 가 아니다. 로그인 뒤 이동 주소와 SSO 되돌림 주소가 평문으로 간다", "public_url", cfg.SSO.PublicURL)
+	}
+	server.TLSConfig = certs.tlsConfig()
+	return func() error { return server.ServeTLS(listener, "", "") }, nil
 }
 
 // cancelGrace 는 남은 요청을 취소한 뒤 그 요청들이 부분 사용량을 남기고 끝나길 기다리는 시간이다
