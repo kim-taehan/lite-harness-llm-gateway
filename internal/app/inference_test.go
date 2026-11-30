@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // 추론 경로(설계 4장)를 가짜 업스트림으로 확인한다: 중계, 모델 이름 되돌리기, usage 청크 걸러 내기, 사용량 기록
@@ -137,14 +136,9 @@ func TestChat_RelaysStreamRecordsUsageAndHidesUnrequestedUsageChunk(t *testing.T
 	var prompt, completion int
 	var costValue float64
 	var source, status string
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		err := pool.QueryRow(t.Context(), "SELECT prompt_tokens, completion_tokens, cost::float8, usage_source, status FROM request_log").Scan(&prompt, &completion, &costValue, &source, &status)
-		if err == nil || time.Now().After(deadline) {
-			break
-		}
-		<-time.After(20 * time.Millisecond)
-	}
+	eventually(func() bool {
+		return pool.QueryRow(t.Context(), "SELECT prompt_tokens, completion_tokens, cost::float8, usage_source, status FROM request_log").Scan(&prompt, &completion, &costValue, &source, &status) == nil
+	})
 	if prompt != 7 || completion != 2 || source != "provider" || status != "success" {
 		t.Errorf("request_log = %d %d %s %s", prompt, completion, source, status)
 	}
@@ -229,8 +223,7 @@ func TestResponsesAndEmbeddings_RelayAndRecordUsage(t *testing.T) {
 	}
 
 	got := map[string][2]int{}
-	deadline := time.Now().Add(3 * time.Second)
-	for len(got) < 2 && time.Now().Before(deadline) {
+	eventually(func() bool {
 		rows, err := pool.Query(t.Context(), "SELECT request_id, prompt_tokens, completion_tokens FROM request_log")
 		if err == nil {
 			for rows.Next() {
@@ -241,8 +234,8 @@ func TestResponsesAndEmbeddings_RelayAndRecordUsage(t *testing.T) {
 			}
 			rows.Close()
 		}
-		<-time.After(20 * time.Millisecond)
-	}
+		return len(got) >= 2
+	})
 	want := map[[2]int]bool{{4, 1}: true, {3, 0}: true}
 	for _, v := range got {
 		delete(want, v)

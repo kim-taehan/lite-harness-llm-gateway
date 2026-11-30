@@ -47,15 +47,11 @@ func TestAccountScreen_DesktopCallsWork(t *testing.T) {
 			} `json:"breakdown"`
 		} `json:"results"`
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	eventually(func() bool {
 		_, body := call(key, "/user/daily/activity?start_date="+yesterday+"&end_date="+today+"&page_size=1000&user_id=kim")
 		_ = json.Unmarshal(body, &activity)
-		if len(activity.Results) > 0 || time.Now().After(deadline) {
-			break
-		}
-		<-time.After(20 * time.Millisecond)
-	}
+		return len(activity.Results) > 0
+	})
 	if len(activity.Results) != 1 || activity.Results[0].Date != today || activity.Results[0].Metrics["total_tokens"] != 6.0 ||
 		activity.Results[0].Metrics["successful_requests"] != 1.0 || activity.Results[0].Breakdown.ModelGroups["m1"].Metrics["total_tokens"] != 6.0 {
 		t.Errorf("daily activity = %+v", activity)

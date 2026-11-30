@@ -2,9 +2,9 @@ package app
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 // 조직: 팀들을 묶고 팀 위에서 예산·허용 모델·RPM·TPM 의 상한을 정한다. 상한은 팀을 만들고 고칠 때 검사하고, 요청 때는 조직 예산을 본다.
@@ -150,11 +150,8 @@ func TestOrganization_BudgetAppliesToTeamKeysInTheOrganizationOnly(t *testing.T)
 	if rec := chatWithKey(api, inKey, "m1"); rec.Code != http.StatusOK {
 		t.Fatalf("첫 요청 = %d %s", rec.Code, rec.Body.String())
 	}
-	rec := chatWithKey(api, inKey, "m1")
-	for deadline := time.Now().Add(3 * time.Second); rec.Code == http.StatusOK && time.Now().Before(deadline); {
-		<-time.After(20 * time.Millisecond)
-		rec = chatWithKey(api, inKey, "m1")
-	}
+	var rec *httptest.ResponseRecorder
+	eventually(func() bool { rec = chatWithKey(api, inKey, "m1"); return rec.Code != http.StatusOK })
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Organization="+org) {
 		t.Fatalf("조직 예산을 넘었는데 %d %s", rec.Code, rec.Body.String())
 	}

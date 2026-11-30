@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 // 가드레일: 관리 API 로 규칙을 만들면 요청·응답의 내용을 검사해 막거나 가린다. 대시보드가 보내는 본문 모양을 그대로 쓴다
@@ -411,13 +410,10 @@ func TestGuardrail_PostCallChecksTheModelAnswerButNotStreams(t *testing.T) {
 	}
 	// 막은 응답의 토큰은 이미 썼으므로 사용량에는 남는다(오류 코드로 구분한다)
 	var tokens int
-	for deadline := time.Now().Add(3 * time.Second); ; {
+	eventually(func() bool {
 		_ = pool.QueryRow(context.Background(), "SELECT COALESCE(sum(completion_tokens), 0) FROM request_log WHERE error_code = 'guardrail_blocked'").Scan(&tokens)
-		if tokens > 0 || time.Now().After(deadline) {
-			break
-		}
-		<-time.After(20 * time.Millisecond)
-	}
+		return tokens > 0
+	})
 	if tokens != 3 {
 		t.Errorf("막은 응답의 사용량 = %d 토큰, 3", tokens)
 	}

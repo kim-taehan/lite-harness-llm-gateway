@@ -38,14 +38,11 @@ func TestUsageScreens_AggregatedKeysUsersExportAndLogs(t *testing.T) {
 	kim := map[string]string{"Authorization": "Bearer " + kimKey["key"].(string)}
 
 	var agg map[string]any
-	for deadline := time.Now().Add(3 * time.Second); ; {
+	// 사용량은 비동기로 나뉘어 들어온다. 첫 행이 보이는 것이 아니라 3건이 다 모일 때까지 기다린다
+	eventually(func() bool {
 		agg = jsonOf(t, b.do("GET", "/user/daily/activity/aggregated?"+dates+"&timezone=-540", nil, master))
-		// 사용량은 비동기로 나뉘어 들어온다. 첫 행이 보이는 것이 아니라 3건이 다 모일 때까지 기다린다
-		if agg["metadata"].(map[string]any)["total_api_requests"] == 3.0 || time.Now().After(deadline) {
-			break
-		}
-		<-time.After(20 * time.Millisecond)
-	}
+		return agg["metadata"].(map[string]any)["total_api_requests"] == 3.0
+	})
 	day := agg["results"].([]any)[0].(map[string]any)
 	breakdown := day["breakdown"].(map[string]any)
 	kimToken := kimKey["token"].(string)

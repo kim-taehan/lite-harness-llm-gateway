@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,8 +12,6 @@ import (
 	"testing"
 
 	"llm-gateway/internal/auth"
-	"llm-gateway/internal/core"
-	"llm-gateway/internal/core/dbtest"
 )
 
 // SSO 콜백(K 2장, L 5장)을 가짜 IdP 로 확인한다: 웹(대시보드)·CLI(데스크탑) 분기, state·PKCE 쿠키 검증, 오류 노출, 계정 가로채기 거부
@@ -67,18 +64,11 @@ func ssoApp(t *testing.T, idp *fakeIdP) (browser, apiClient) {
 // ssoAppWith 는 설정을 시험이 고쳐 쓸 수 있는 ssoApp 이다
 func ssoAppWith(t *testing.T, idp *fakeIdP, adjust func(*Config)) (browser, apiClient) {
 	t.Helper()
-	cfg, _ := LoadConfig(testEnv)
-	adjust(&cfg)
-	cfg.Login = auth.LoginMethods{SSO: true, Password: true}
-	cfg.SSO = auth.OIDCConfig{Issuer: idp.URL, ClientID: "gateway", PublicURL: "http://gw.test"}
-	db, _ := dbtest.Open(t)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	id := newIdentity(db)
-	login, err := newLogin(t.Context(), cfg, id, logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h := buildHandler(cfg, parts{lifecycle: &core.Lifecycle{}, db: db, id: id, login: login, usage: startUsage(t, db, logger), logger: logger})
+	h, _, _ := testGatewayWith(t, nil, func(cfg *Config) {
+		adjust(cfg)
+		cfg.Login = auth.LoginMethods{SSO: true, Password: true}
+		cfg.SSO = auth.OIDCConfig{Issuer: idp.URL, ClientID: "gateway", PublicURL: "http://gw.test"}
+	})
 	return browser{t: t, h: h}, apiClient{t: t, h: h}
 }
 

@@ -2,8 +2,8 @@ package app
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
-	"time"
 )
 
 // 하루 토큰 한도(tpd_limit): 키·팀 생성·수정 요청으로 정하고, 넘으면 429, 응답 화면에 값이 보인다
@@ -23,11 +23,8 @@ func TestTPDLimit_SetOnKeyAndTeamBlocksAfterTheDayTotal(t *testing.T) {
 		t.Fatalf("첫 요청 = %d %s", rec.Code, rec.Body.String())
 	}
 	// 사용량은 응답 뒤에 비동기로 더해진다
-	var rec = chatWithKey(api, key, "m1")
-	for deadline := time.Now().Add(3 * time.Second); rec.Code == http.StatusOK && time.Now().Before(deadline); {
-		<-time.After(20 * time.Millisecond)
-		rec = chatWithKey(api, key, "m1")
-	}
+	var rec *httptest.ResponseRecorder
+	eventually(func() bool { rec = chatWithKey(api, key, "m1"); return rec.Code != http.StatusOK })
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("retry-after") == "" {
 		t.Fatalf("한도를 넘었는데 %d %s", rec.Code, rec.Body.String())
 	}

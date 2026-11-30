@@ -5,18 +5,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 // 고객(end user): 요청의 user 값으로 식별한다. 관리 API 로 만들고, 예산·차단이 그 고객의 요청에만 걸린다
-
-func chatAsCustomer(api apiClient, key, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+key)
-	rec := httptest.NewRecorder()
-	api.h.ServeHTTP(rec, req)
-	return rec
-}
 
 func chatBody(user string) string {
 	extra := ""
@@ -80,19 +71,16 @@ func TestCustomer_BlockAndBudgetApplyOnlyToThatEndUser(t *testing.T) {
 	key := api.ok("POST", "/key/generate", map[string]any{})["key"].(string)
 	api.ok("POST", "/customer/new", map[string]any{"user_id": "acme", "max_budget": 0.001})
 
-	if rec := chatAsCustomer(api, key, chatBody("acme")); rec.Code != http.StatusOK {
+	if rec := chatWithTags(api, key, chatBody("acme"), nil); rec.Code != http.StatusOK {
 		t.Fatalf("첫 요청 = %d %s", rec.Code, rec.Body.String())
 	}
-	rec := chatAsCustomer(api, key, chatBody("acme"))
-	for deadline := time.Now().Add(3 * time.Second); rec.Code == http.StatusOK && time.Now().Before(deadline); {
-		<-time.After(20 * time.Millisecond)
-		rec = chatAsCustomer(api, key, chatBody("acme"))
-	}
+	var rec *httptest.ResponseRecorder
+	eventually(func() bool { rec = chatWithTags(api, key, chatBody("acme"), nil); return rec.Code != http.StatusOK })
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "End User=acme") {
 		t.Fatalf("고객 예산을 넘었는데 %d %s", rec.Code, rec.Body.String())
 	}
 	for name, body := range map[string]string{"다른 고객": chatBody("other"), "user 없음": chatBody("")} {
-		if rec := chatAsCustomer(api, key, body); rec.Code != http.StatusOK {
+		if rec := chatWithTags(api, key, body, nil); rec.Code != http.StatusOK {
 			t.Errorf("%s 가 막혔다: %d %s", name, rec.Code, rec.Body.String())
 		}
 	}
@@ -102,12 +90,12 @@ func TestCustomer_BlockAndBudgetApplyOnlyToThatEndUser(t *testing.T) {
 	if len(blocked["blocked_users"].([]any)) != 1 {
 		t.Errorf("block 응답 = %v", blocked)
 	}
-	rec = chatAsCustomer(api, key, chatBody("late"))
+	rec = chatWithTags(api, key, chatBody("late"), nil)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "User blocked from making LLM API Calls. User=late") {
 		t.Errorf("차단한 고객 = %d %s", rec.Code, rec.Body.String())
 	}
 	api.ok("POST", "/customer/unblock", map[string]any{"user_ids": []string{"late"}})
-	if rec := chatAsCustomer(api, key, chatBody("late")); rec.Code != http.StatusOK {
+	if rec := chatWithTags(api, key, chatBody("late"), nil); rec.Code != http.StatusOK {
 		t.Errorf("차단을 풀었는데 %d %s", rec.Code, rec.Body.String())
 	}
 }

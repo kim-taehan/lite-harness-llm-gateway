@@ -10,7 +10,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
-	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -21,8 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"llm-gateway/internal/auth"
-	"llm-gateway/internal/core"
-	"llm-gateway/internal/core/dbtest"
 )
 
 // Keycloak 토큰(JWT)으로 API 를 직접 부른다. 가짜 Keycloak 이 JWKS 를 내놓고 시험이 서명한 토큰을 보낸다
@@ -87,16 +84,11 @@ func (k *fakeKeycloak) token(t *testing.T, claims map[string]any) string {
 // jwtGateway 는 JWT 직접 인증을 켠 게이트웨이다. 그룹 eng 는 팀 research, 그룹 ops 는 관리자다
 func jwtGateway(t *testing.T, keycloak *fakeKeycloak) (http.Handler, *pgxpool.Pool) {
 	t.Helper()
-	cfg, err := LoadConfig(testEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.JWT = auth.JWTConfig{Issuer: jwtTestIssuer, Audience: jwtTestAudience, JWKSURL: keycloak.srv.URL}
-	cfg.Groups = auth.GroupMapping{Groups: map[string]auth.GroupGrant{"eng": {TeamID: "research"}, "ops": {Admin: true}}}
-	db, pool := dbtest.Open(t)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	id := newIdentity(db)
-	return buildHandler(cfg, parts{lifecycle: &core.Lifecycle{}, db: db, id: id, login: testLogin(t, cfg, id), usage: startUsage(t, db, logger), logger: logger}), pool
+	h, _, pool := testGatewayWith(t, nil, func(cfg *Config) {
+		cfg.JWT = auth.JWTConfig{Issuer: jwtTestIssuer, Audience: jwtTestAudience, JWKSURL: keycloak.srv.URL}
+		cfg.Groups = auth.GroupMapping{Groups: map[string]auth.GroupGrant{"eng": {TeamID: "research"}, "ops": {Admin: true}}}
+	})
+	return h, pool
 }
 
 // call 은 임의의 Bearer 값으로 부른다
@@ -163,14 +155,9 @@ func TestJWT_DirectCallCreatesTheUserAndMapsGroupsToTeamAndAdminRole(t *testing.
 	}
 	// 사용량에 사용자·팀이 남는다(키가 없어도)
 	var userID, teamID string
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		err := pool.QueryRow(t.Context(), "SELECT user_id, team_id FROM request_log WHERE model = 'm1' LIMIT 1").Scan(&userID, &teamID)
-		if err == nil || time.Now().After(deadline) {
-			break
-		}
-		<-time.After(20 * time.Millisecond)
-	}
+	eventually(func() bool {
+		return pool.QueryRow(t.Context(), "SELECT user_id, team_id FROM request_log WHERE model = 'm1' LIMIT 1").Scan(&userID, &teamID) == nil
+	})
 	if userID != "kim@corp.test" || teamID != "research" {
 		t.Errorf("사용량 기록의 사용자·팀 = %q·%q", userID, teamID)
 	}

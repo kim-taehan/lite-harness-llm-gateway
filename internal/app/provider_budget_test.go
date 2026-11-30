@@ -61,11 +61,8 @@ func TestProviderBudget_ExhaustedProviderIsSkippedAndNoCandidateIs429(t *testing
 		t.Fatalf("첫 요청 = %d", code)
 	}
 	// 사용액은 응답 뒤에 비동기로 쌓인다. ollama 가 예산을 다 쓰면 solo 는 후보가 없어 429 가 된다
-	code := ask("solo")
-	for deadline := time.Now().Add(3 * time.Second); code == http.StatusOK && time.Now().Before(deadline); {
-		<-time.After(20 * time.Millisecond)
-		code = ask("solo")
-	}
+	var code int
+	eventually(func() bool { code = ask("solo"); return code != http.StatusOK })
 	if code != http.StatusTooManyRequests {
 		t.Fatalf("프로바이더 예산을 넘었는데 solo = %d, 429 여야 한다", code)
 	}

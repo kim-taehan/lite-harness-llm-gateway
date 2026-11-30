@@ -41,15 +41,41 @@ func testHandler(t *testing.T) (http.Handler, *core.Lifecycle) {
 // testGateway 는 시험용 DB 위에 조립한 게이트웨이다. 시험이 DB 를 직접 들여다보려면 pool 을 쓴다
 func testGateway(t *testing.T) (http.Handler, *core.Lifecycle, *pgxpool.Pool) {
 	t.Helper()
-	cfg, err := LoadConfig(testEnv)
+	return testGatewayWith(t, nil, nil)
+}
+
+// testGatewayWith 는 설정을 시험이 정하는 testGateway 다. getenv 로 설정을 읽고(nil 이면 testEnv), adjust 로 고친다(nil 이면 그대로).
+// 로그인도 그 설정대로 만든다(testEnv 에는 SSO 가 없어 비밀번호 로그인이다)
+func testGatewayWith(t *testing.T, getenv func(string) string, adjust func(*Config)) (http.Handler, *core.Lifecycle, *pgxpool.Pool) {
+	t.Helper()
+	if getenv == nil {
+		getenv = testEnv
+	}
+	cfg, err := LoadConfig(getenv)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if adjust != nil {
+		adjust(&cfg)
 	}
 	db, pool := dbtest.Open(t)
 	lifecycle := &core.Lifecycle{}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	id := newIdentity(db)
-	return buildHandler(cfg, parts{lifecycle: lifecycle, db: db, id: id, login: testLogin(t, cfg, id), usage: startUsage(t, db, logger), logger: logger}), lifecycle, pool
+	login, err := newLogin(t.Context(), cfg, id, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buildHandler(cfg, parts{lifecycle: lifecycle, db: db, id: id, login: login, usage: startUsage(t, db, logger), logger: logger}), lifecycle, pool
+}
+
+// eventually 는 cond 가 참이 될 때까지 20ms 마다 다시 본다(사용량은 응답 뒤 배치로 비동기 기록된다. 시험의 배치 주기는 20ms).
+// 3초가 지나도 거짓이면 그냥 돌아온다. 실패 문구는 뒤의 확인이 실제 값으로 낸다
+func eventually(cond func() bool) {
+	deadline := time.Now().Add(3 * time.Second)
+	for !cond() && time.Now().Before(deadline) {
+		<-time.After(20 * time.Millisecond)
+	}
 }
 
 func get(h http.Handler, path string) *httptest.ResponseRecorder {

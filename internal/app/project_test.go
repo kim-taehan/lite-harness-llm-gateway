@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 // 프로젝트: 팀 안에서 키를 묶고 그 묶음에 예산·허용 모델·차단을 건다. 팀 필수, 키의 프로젝트 연결은 선택
@@ -149,11 +148,8 @@ func TestProject_EnforcesBlockModelsAndBudgetOnItsKeysOnly(t *testing.T) {
 	if rec := chatWithKey(api, projectKey, "m1"); rec.Code != http.StatusOK {
 		t.Fatalf("첫 요청 = %d %s", rec.Code, rec.Body.String())
 	}
-	rec := chatWithKey(api, projectKey, "m1")
-	for deadline := time.Now().Add(3 * time.Second); rec.Code == http.StatusOK && time.Now().Before(deadline); {
-		<-time.After(20 * time.Millisecond)
-		rec = chatWithKey(api, projectKey, "m1")
-	}
+	var rec *httptest.ResponseRecorder
+	eventually(func() bool { rec = chatWithKey(api, projectKey, "m1"); return rec.Code != http.StatusOK })
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Project="+project) {
 		t.Fatalf("프로젝트 예산을 넘었는데 %d %s", rec.Code, rec.Body.String())
 	}

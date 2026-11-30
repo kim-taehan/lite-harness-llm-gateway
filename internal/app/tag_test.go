@@ -5,7 +5,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
 // 태그: 관리 API 로 등록하고 예산·한도를 정하면, 요청이 그 태그를 붙였을 때 걸린다. 등록하지 않은 태그는 아무 영향이 없다
@@ -88,11 +87,11 @@ func TestTag_BudgetAndRateLimitApplyOnlyToRegisteredTagsOnTheRequest(t *testing.
 	if rec := chatWithTags(api, key, tagBody(`"metadata":{"tags":["pricey"]},`), nil); rec.Code != http.StatusOK {
 		t.Fatalf("첫 요청 = %d %s", rec.Code, rec.Body.String())
 	}
-	rec := chatWithTags(api, key, tagBody(`"metadata":{"tags":["pricey"]},`), nil)
-	for deadline := time.Now().Add(3 * time.Second); rec.Code == http.StatusOK && time.Now().Before(deadline); {
-		<-time.After(20 * time.Millisecond)
+	var rec *httptest.ResponseRecorder
+	eventually(func() bool {
 		rec = chatWithTags(api, key, tagBody(`"metadata":{"tags":["pricey"]},`), nil)
-	}
+		return rec.Code != http.StatusOK
+	})
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "Tag=pricey") {
 		t.Fatalf("태그 예산을 넘었는데 %d %s", rec.Code, rec.Body.String())
 	}
@@ -157,12 +156,7 @@ func TestTagAndEndUser_UnregisteredValuesDoNotCreateLimitRows(t *testing.T) {
 	}
 	// 사용액은 비동기로 쌓이므로 등록한 두 행이 채워질 때까지 기다린다
 	var got map[string]float64
-	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
-		if got = rows(); got["tag:known"] > 0 && got["end_user:known-user"] > 0 {
-			break
-		}
-		<-time.After(20 * time.Millisecond)
-	}
+	eventually(func() bool { got = rows(); return got["tag:known"] > 0 && got["end_user:known-user"] > 0 })
 	if len(got) != 2 || got["tag:known"] == 0 || got["end_user:known-user"] == 0 {
 		t.Errorf("한도 행 = %v, 등록한 태그·고객 둘만 있어야 한다", got)
 	}

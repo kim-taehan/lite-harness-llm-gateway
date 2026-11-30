@@ -2,8 +2,8 @@ package app
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"testing"
-	"time"
 )
 
 // 모델별 한도(model_max_budget): 키·팀에 정하면 그 모델 요청에만 걸리고, 사용량이 모델별로 쌓여 예산을 넘으면 막힌다
@@ -27,11 +27,8 @@ func TestModelMaxBudget_KeyBudgetBlocksOnlyThatModelAfterRealUsage(t *testing.T)
 		t.Fatalf("첫 요청 = %d %s", rec.Code, rec.Body.String())
 	}
 	// 사용액은 응답 뒤에 비동기로 쌓인다
-	rec := chatWithKey(api, key, "m1")
-	for deadline := time.Now().Add(3 * time.Second); rec.Code == http.StatusOK && time.Now().Before(deadline); {
-		<-time.After(20 * time.Millisecond)
-		rec = chatWithKey(api, key, "m1")
-	}
+	var rec *httptest.ResponseRecorder
+	eventually(func() bool { rec = chatWithKey(api, key, "m1"); return rec.Code != http.StatusOK })
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("모델 예산을 넘었는데 %d %s", rec.Code, rec.Body.String())
 	}
