@@ -12,13 +12,14 @@ import (
 
 // Gate 는 요청 전에 예산·RPM·TPM·동시성을 한 번에 검사하고 동시성 슬롯을 잡는다(설계 4장 3·4단계, 3.1 LimitGate)
 type Gate struct {
-	policies *Policies
-	counters CounterStore
-	now      func() time.Time
+	policies  *Policies
+	customers *Customers // 요청이 밝힌 고객의 차단 여부
+	counters  CounterStore
+	now       func() time.Time
 }
 
 func NewGate(policies *Policies, counters CounterStore, now func() time.Time) *Gate {
-	return &Gate{policies: policies, counters: counters, now: now}
+	return &Gate{policies: policies, customers: NewCustomers(policies.db), counters: counters, now: now}
 }
 
 // Subject 는 한도를 거는 대상들이다. 빈 id 는 건너뛴다
@@ -112,29 +113,18 @@ func (s Subject) targets() []target {
 	return result
 }
 
-// 동시성 슬롯 임대 시간. 긴 스트림이 이보다 오래 가면 슬롯이 먼저 풀린다(연장은 Redis 구현 때 붙인다)
+// 동시성 슬롯 임대 시간. 긴 스트림이 이보다 오래 가면 슬롯이 먼저 풀린다(진행 중 연장은 아직 없다)
 const slotLease = 10 * time.Minute
 
-// Admit 은 통과하면 Permit, 막으면 litellm 모양 오류(core.ProxyError)다
+// Admit 은 통과하면 Permit, 막으면 litellm 모양 오류(core.ProxyError)다. 검사 순서: 고객 차단 → 예산(대상·모델별) → 대상별 속도·동시성 → 모델별 속도
 func (g *Gate) Admit(ctx context.Context, s Subject) (*Permit, error) {
-	if s.EndUserID != "" {
-		blocked, err := NewCustomers(g.policies.db).IsBlocked(ctx, s.EndUserID)
-		if err != nil {
-			return nil, err
-		}
-		if blocked {
-			return nil, endUserBlocked(s.EndUserID)
-		}
+	if err := g.checkEndUser(ctx, s.EndUserID); err != nil {
+		return nil, err
 	}
 	wanted := s.targets()
 	policies, err := g.policies.FindSubject(ctx, wanted)
 	if err != nil {
 		return nil, err
-	}
-	for _, t := range wanted {
-		if p, ok := policies[t]; ok && p.MaxBudget != nil && p.Spend >= *p.MaxBudget {
-			return nil, budgetExceeded(t, s, p)
-		}
 	}
 	var models map[target]modelState
 	if s.Model != "" {
@@ -142,66 +132,104 @@ func (g *Gate) Admit(ctx context.Context, s Subject) (*Permit, error) {
 			return nil, err
 		}
 	}
-	for _, t := range wanted {
-		if m, ok := models[t]; ok && m.MaxBudget != nil && m.Spend >= *m.MaxBudget {
-			return nil, modelBudgetExceeded(t, s, m)
-		}
+	if err := checkBudgets(s, wanted, policies, models); err != nil {
+		return nil, err
 	}
 	if g.countersDown() && (usesCounters(policies) || modelUsesCounters(models)) {
 		return nil, countersUnavailable()
 	}
 	permit := &Permit{gate: g, subject: s, limited: map[target]bool{}, daily: map[target]bool{}}
+	if err := g.admitTargets(ctx, permit, wanted, policies, models, s.Model); err != nil {
+		permit.Release() // 앞 대상에서 잡은 동시성 슬롯을 돌려준다
+		return nil, err
+	}
+	return permit, nil
+}
+
+// checkEndUser 는 요청이 밝힌 고객이 막혔는지다
+func (g *Gate) checkEndUser(ctx context.Context, endUserID string) error {
+	if endUserID == "" {
+		return nil
+	}
+	blocked, err := g.customers.IsBlocked(ctx, endUserID)
+	if err != nil {
+		return err
+	}
+	if blocked {
+		return endUserBlocked(endUserID)
+	}
+	return nil
+}
+
+// checkBudgets 는 대상의 예산과 대상이 이 모델에 건 예산이 남았는지다
+func checkBudgets(s Subject, wanted []target, policies map[target]Policy, models map[target]modelState) error {
 	for _, t := range wanted {
-		p, ok := policies[t]
-		if !ok {
-			continue
+		if p, ok := policies[t]; ok && p.MaxBudget != nil && p.Spend >= *p.MaxBudget {
+			return budgetExceeded(t, s, p)
 		}
-		scope, id := t.scope, t.id
-		if p.TPMLimit != nil {
-			permit.limited[t] = true
-			used := g.counters.Get(ctx, counterKey("tpm", scope, id), time.Minute)
-			if used >= *p.TPMLimit {
-				permit.Release()
-				return nil, g.rateLimited(scope, id, "tokens", *p.TPMLimit)
-			}
-			permit.report(scope, "tokens", *p.TPMLimit, used)
+	}
+	for _, t := range wanted {
+		if m, ok := models[t]; ok && m.MaxBudget != nil && m.Spend >= *m.MaxBudget {
+			return modelBudgetExceeded(t, s, m)
 		}
-		if p.TPDLimit != nil {
-			permit.daily[t] = true
-			// litellm 과 같게 이미 쓴 양만 본다. 마지막 요청은 한도를 넘어서 통과할 수 있다
-			used := g.counters.Get(ctx, counterKey("tpd", scope, id), dailyWindow)
-			if used >= *p.TPDLimit {
-				permit.Release()
-				return nil, g.dailyTokensExceeded(scope, used, *p.TPDLimit)
+	}
+	return nil
+}
+
+// admitTargets 는 대상마다 속도·동시성 한도를 보고, 그다음 모델별 한도를 본다. 막히면 그때까지 잡은 것은 부르는 쪽이 permit.Release 로 돌려준다
+func (g *Gate) admitTargets(ctx context.Context, permit *Permit, wanted []target, policies map[target]Policy, models map[target]modelState, model string) error {
+	for _, t := range wanted {
+		if p, ok := policies[t]; ok {
+			if err := g.admitTarget(ctx, permit, t, p); err != nil {
+				return err
 			}
-		}
-		if p.RPMLimit != nil {
-			used, ok := g.counters.IncrementIfBelow(ctx, counterKey("rpm", scope, id), 1, *p.RPMLimit, time.Minute)
-			if !ok {
-				permit.Release()
-				return nil, g.rateLimited(scope, id, "requests", *p.RPMLimit)
-			}
-			permit.report(scope, "requests", *p.RPMLimit, used)
-		}
-		if p.MaxParallelRequests != nil {
-			release, held, ok := g.counters.AcquireSlot(ctx, counterKey("conc", scope, id), *p.MaxParallelRequests, slotLease)
-			if !ok {
-				permit.Release()
-				return nil, g.rateLimited(scope, id, "max_parallel_requests", *p.MaxParallelRequests)
-			}
-			permit.release = append(permit.release, release)
-			permit.report(scope, "max_parallel_requests", *p.MaxParallelRequests, held)
 		}
 	}
 	for _, t := range wanted {
 		if m, ok := models[t]; ok {
-			if err := g.admitModel(ctx, permit, t, s.Model, m); err != nil {
-				permit.Release()
-				return nil, err
+			if err := g.admitModel(ctx, permit, t, model, m); err != nil {
+				return err
 			}
 		}
 	}
-	return permit, nil
+	return nil
+}
+
+// admitTarget 은 대상 하나의 TPM·TPD·RPM·동시성이다
+func (g *Gate) admitTarget(ctx context.Context, permit *Permit, t target, p Policy) error {
+	scope, id := t.scope, t.id
+	if p.TPMLimit != nil {
+		permit.limited[t] = true
+		used := g.counters.Get(ctx, counterKey("tpm", scope, id), time.Minute)
+		if used >= *p.TPMLimit {
+			return g.rateLimited(scope, id, "tokens", *p.TPMLimit)
+		}
+		permit.report(scope, "tokens", *p.TPMLimit, used)
+	}
+	if p.TPDLimit != nil {
+		permit.daily[t] = true
+		// litellm 과 같게 이미 쓴 양만 본다. 마지막 요청은 한도를 넘어서 통과할 수 있다
+		used := g.counters.Get(ctx, counterKey("tpd", scope, id), dailyWindow)
+		if used >= *p.TPDLimit {
+			return g.dailyTokensExceeded(scope, used, *p.TPDLimit)
+		}
+	}
+	if p.RPMLimit != nil {
+		used, ok := g.counters.IncrementIfBelow(ctx, counterKey("rpm", scope, id), 1, *p.RPMLimit, time.Minute)
+		if !ok {
+			return g.rateLimited(scope, id, "requests", *p.RPMLimit)
+		}
+		permit.report(scope, "requests", *p.RPMLimit, used)
+	}
+	if p.MaxParallelRequests != nil {
+		release, held, ok := g.counters.AcquireSlot(ctx, counterKey("conc", scope, id), *p.MaxParallelRequests, slotLease)
+		if !ok {
+			return g.rateLimited(scope, id, "max_parallel_requests", *p.MaxParallelRequests)
+		}
+		permit.release = append(permit.release, release)
+		permit.report(scope, "max_parallel_requests", *p.MaxParallelRequests, held)
+	}
+	return nil
 }
 
 // admitModel 은 대상이 이 모델에 건 RPM·TPM 을 검사한다. 카운터는 (대상, 모델) 단위이고 한도 값은 요청의 한도와 따로 센다
