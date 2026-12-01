@@ -153,6 +153,8 @@ type userUpdate struct {
 	Models    core.Change[[]string]       `json:"models"`
 	Metadata  core.Change[map[string]any] `json:"metadata"`
 	Password  *string                     `json:"password"`
+	// Disabled 가 true 면 계정을 정지하고 false·null 이면 풀어 준다(SEC-05, litellm 에 없는 칸)
+	Disabled core.Change[bool] `json:"disabled"`
 	limitFields
 }
 
@@ -181,6 +183,12 @@ func (h *Handlers) applyUserUpdate(ctx context.Context, req userUpdate) (auth.Us
 		patch := auth.UserPatch{UserEmail: req.UserEmail, UserAlias: req.UserAlias, UserRole: req.UserRole, Models: req.Models, Metadata: req.Metadata}
 		if req.UserID == nil {
 			patch.UserEmail = core.Change[string]{} // 이메일로 찾았으면 그 이메일은 바꾸는 값이 아니다
+		}
+		if req.Disabled.Set {
+			patch.DisabledAt = core.Change[time.Time]{Set: true}
+			if req.Disabled.Or(false) {
+				patch.DisabledAt = core.To(h.now().UTC())
+			}
 		}
 		if user, err = h.users.Update(ctx, userID, patch); err != nil {
 			return err

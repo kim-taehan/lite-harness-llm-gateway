@@ -45,9 +45,14 @@ type User struct {
 	UISessionsRevokedAt *time.Time
 	// 관리자가 비밀번호를 정했으면 참이다. 대시보드 비밀번호 세션은 비밀번호를 바꿀 때까지 세 경로만 부른다
 	PasswordResetRequired bool
-	CreatedAt             time.Time
-	UpdatedAt             time.Time
+	// 관리자가 계정을 정지한 시각. 있으면 어느 인증 길로 와도 막는다(SEC-05)
+	DisabledAt *time.Time
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
+
+// Disabled 는 정지한 계정이다
+func (u User) Disabled() bool { return u.DisabledAt != nil }
 
 // EffectiveRole 은 인증 때 쓰는 역할이다. litellm 처럼 역할을 정하지 않은 사용자는 internal_user 다
 func (u User) EffectiveRole() core.Role {
@@ -110,6 +115,8 @@ type UserPatch struct {
 	UserRole  core.Change[core.Role]
 	Models    core.Change[[]string]
 	Metadata  core.Change[map[string]any]
+	// DisabledAt 을 보내면 정지(시각)하거나 풀어 준다(null)
+	DisabledAt core.Change[time.Time]
 }
 
 type SortOrder string

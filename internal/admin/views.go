@@ -110,6 +110,7 @@ func userRow(u auth.User, teamIDs []string, p limits.Policy) row {
 		"organization_id":          nil,
 		"object_permission_id":     nil,
 		"password_reset_required":  u.PasswordResetRequired,
+		"disabled_at":              utc(u.DisabledAt),
 		"last_breach_check_at":     nil,
 		"teams":                    nonNil(teamIDs),
 		"user_role":                u.UserRole,

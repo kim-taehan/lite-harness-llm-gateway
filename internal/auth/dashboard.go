@@ -95,6 +95,12 @@ func (l *Login) signInUI(w http.ResponseWriter, r *http.Request, username, passw
 
 // startUISession 은 대시보드 세션 키와 그것을 담은 JWT 를 만들어 token 쿠키로 심는다(비밀번호·SSO 공통)
 func (l *Login) startUISession(w http.ResponseWriter, r *http.Request, user User, method string) (string, bool) {
+	if user.Disabled() {
+		// 비밀번호가 맞아도 정지한 계정에는 세션을 내주지 않는다(SEC-05)
+		l.record(r, "login_failed", user.UserID, map[string]any{"method": method, "reason": "disabled"})
+		userDisabledError(user.UserID).Write(w)
+		return "", false
+	}
 	token, err := l.uiToken(user, method)
 	if err != nil {
 		l.logger.Error("대시보드 로그인 실패", "err", err)

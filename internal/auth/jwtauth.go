@@ -85,6 +85,9 @@ func (a *Authenticator) authenticateJWT(ctx context.Context, token string) (Prin
 	if err != nil {
 		return Principal{}, err
 	}
+	if user.Disabled() {
+		return Principal{}, userDisabledError(user.UserID) // 이미 SSO 에 묶인 사용자는 upsertSSOUser 를 거치지 않으므로 여기서 본다
+	}
 	tokenGroups, _ := groupsIn(claims.raw, a.jwt.mapping.claim())
 	teamIDs, admin := a.jwt.mapping.granted(tokenGroups)
 	p := Principal{UserID: user.UserID, Role: user.EffectiveRole()}
@@ -115,6 +118,10 @@ func (a *Authenticator) jwtUser(ctx context.Context, c oidcClaims) (User, error)
 	case errors.Is(err, errSSOEmailUnverified):
 		return User{}, core.ProxyError{Status: 403, Type: "auth_error", Param: "None",
 			Message: "This account already exists. Verify your email at the identity provider before signing in with SSO."}
+	case errors.Is(err, errSSOUserDeleted):
+		return User{}, userDeletedError()
+	case errors.Is(err, errUserDisabled):
+		return User{}, userDisabledError(userID)
 	case err != nil:
 		return User{}, fmt.Errorf("JWT 사용자 저장: %w", err)
 	}

@@ -132,6 +132,9 @@ func (a *Authenticator) Authenticate(ctx context.Context, header http.Header) (P
 	if now := a.now().UTC(); k.Expires != nil && k.Expires.Before(now) {
 		return Principal{}, expiredKeyError(k.Token, *k.Expires, now)
 	}
+	if resolved.userDisabled {
+		return Principal{}, userDisabledError(deref(k.UserID))
+	}
 	if resolved.teamBlocked {
 		return Principal{}, teamBlockedError(deref(k.TeamID))
 	}
@@ -179,6 +182,9 @@ func (a *Authenticator) authenticateLogin(ctx context.Context, key string) (Prin
 	}
 	if err != nil {
 		return Principal{}, fmt.Errorf("로그인 키 사용자 조회: %w", err)
+	}
+	if user.Disabled() {
+		return Principal{}, userDisabledError(user.UserID)
 	}
 	if claims.UIMethod != "" && user.UISessionsRevokedAt != nil && !claims.IssuedAt.After(*user.UISessionsRevokedAt) {
 		// 로그아웃한 세션이다. 만료와 같은 문구로 답해 대시보드가 로그인 화면으로 보내게 한다
@@ -237,6 +243,7 @@ func (a *Authenticator) resolve(ctx context.Context, token string) (resolvedKey,
 		switch {
 		case err == nil:
 			r.role = user.EffectiveRole()
+			r.userDisabled = user.Disabled()
 		case !errors.Is(err, ErrUserNotFound):
 			return resolvedKey{}, err
 		}

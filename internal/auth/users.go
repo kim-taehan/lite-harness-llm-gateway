@@ -20,12 +20,12 @@ type Users struct {
 
 func NewUsers(db *core.DB, cache *KeyCache) *Users { return &Users{db: db, cache: cache} }
 
-const userColumns = "user_id, user_email, user_alias, user_role, models, metadata, sso_user_id, ui_sessions_revoked_at, password_reset_required, created_at, updated_at"
+const userColumns = "user_id, user_email, user_alias, user_role, models, metadata, sso_user_id, ui_sessions_revoked_at, password_reset_required, disabled_at, created_at, updated_at"
 
 func scanUser(row pgx.Row) (User, error) {
 	var u User
 	err := row.Scan(&u.UserID, &u.UserEmail, &u.UserAlias, &u.UserRole, &u.Models, &u.Metadata, &u.SSOUserID, &u.UISessionsRevokedAt,
-		&u.PasswordResetRequired, &u.CreatedAt, &u.UpdatedAt)
+		&u.PasswordResetRequired, &u.DisabledAt, &u.CreatedAt, &u.UpdatedAt)
 	return u, err
 }
 
@@ -135,12 +135,15 @@ func (u *Users) Update(ctx context.Context, userID string, patch UserPatch) (Use
 		if patch.Metadata.Set {
 			set.Set("metadata", patch.Metadata.Value)
 		}
+		if patch.DisabledAt.Set {
+			set.Set("disabled_at", patch.DisabledAt.Value)
+		}
 		var err error
 		updated, err = u.one(ctx, "UPDATE app_user SET "+set.Assignments()+" WHERE user_id = $1 RETURNING "+userColumns, set.Args...)
 		return err
 	})
-	if err == nil && patch.UserRole.Set {
-		// 키의 역할은 소유자 사용자 행에서 온다. 역할이 바뀌면 그 사용자 키 캐시를 지운다
+	if err == nil && (patch.UserRole.Set || patch.DisabledAt.Set) {
+		// 키의 역할·정지는 소유자 사용자 행에서 온다. 바뀌면 그 사용자 키 캐시를 지운다
 		u.cache.forgetUser(userID)
 	}
 	return updated, err
@@ -156,6 +159,12 @@ func (u *Users) Delete(ctx context.Context, userIDs []string) (int64, error) {
 		}
 		if missing := firstMissing(userIDs, found, func(user User) string { return user.UserID }); missing != "" {
 			return &NotFoundError{ID: missing}
+		}
+		// 아직 유효한 SSO 토큰이 계정을 다시 만들지 못하게 지운 사용자를 남긴다(SEC-05)
+		if _, err := u.db.Q(ctx).Exec(ctx, `
+			INSERT INTO deleted_user (user_id, sso_user_id) SELECT user_id, sso_user_id FROM app_user WHERE user_id = ANY($1)
+			ON CONFLICT (user_id) DO UPDATE SET sso_user_id = excluded.sso_user_id, deleted_at = now()`, userIDs); err != nil {
+			return err
 		}
 		// litellm 은 사용자의 키를 사본 없이 지운다(H 4.3)
 		if _, err := u.db.Q(ctx).Exec(ctx, "DELETE FROM api_key WHERE user_id = ANY($1)", userIDs); err != nil {
@@ -238,8 +247,12 @@ func (u *Users) resolveMember(ctx context.Context, ref MemberRef) (User, error) 
 }
 
 // insert 는 사용자 행을 넣는다. 아이디는 부르는 쪽이 정한 값(생성 포함)이라 in.UserID 대신 쓴다
+// 관리자가 같은 id 로 다시 만드는 것이므로 지운 사용자 기록을 지운다(SSO 가 다시 들어올 수 있다)
 func (u *Users) insert(ctx context.Context, userID string, in NewUser) (User, error) {
 	models := orEmpty(in.Models)
+	if _, err := u.db.Q(ctx).Exec(ctx, "DELETE FROM deleted_user WHERE user_id = $1", userID); err != nil {
+		return User{}, err
+	}
 	return u.one(ctx, `
 		INSERT INTO app_user (user_id, user_email, user_alias, user_role, models, metadata)
 		VALUES ($1, $2, $3, $4, $5, $6) RETURNING `+userColumns, userID, in.UserEmail, in.UserAlias, in.UserRole, models, in.Metadata)
@@ -355,7 +368,7 @@ var dummyPasswordHash = sync.OnceValue(func() string {
 	return h
 })
 
-// upsertSSOUser 는 SSO 콜백의 사용자다(K 2.4). user_id 는 이메일이고, 없으면 internal_user_viewer 로 만든다(litellm 기본).
+// upsertSSOUser 는 SSO 콜백의 사용자다(K 2.4). user_id(이메일)로, 없으면 이메일로 찾고, 둘 다 없으면 user_id 를 이메일로 해 internal_user_viewer 로 만든다(litellm 기본).
 // 있으면 이메일만 갱신하고 별칭은 비어 있을 때만 채운다. 역할은 바꾸지 않는다
 func (u *Users) upsertSSOUser(ctx context.Context, c oidcClaims) (User, error) {
 	email := strings.ToLower(c.Email)
@@ -371,8 +384,21 @@ func (u *Users) upsertSSOUser(ctx context.Context, c oidcClaims) (User, error) {
 	var result User
 	err := u.db.InTx(ctx, func(ctx context.Context) error {
 		existing, err := u.Find(ctx, userID)
+		if errors.Is(err, ErrUserNotFound) && email != "" {
+			// litellm 에서 옮긴 사용자는 user_id 가 UUID 라 이메일로 한 번 더 찾는다. 묶어도 되는지는 아래 검사가 같게 본다
+			existing, err = u.FindByEmail(ctx, email)
+		}
 		if errors.Is(err, ErrUserNotFound) {
-			role, models, err := u.newUserDefaults(ctx)
+			// 관리자가 지운 사용자는 토큰이 아직 유효해도 다시 만들지 않는다(SEC-05)
+			var deleted bool
+			if err := u.db.Q(ctx).QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM deleted_user WHERE user_id = $1 OR sso_user_id = $2)",
+				userID, c.Subject).Scan(&deleted); err != nil {
+				return err
+			}
+			if deleted {
+				return errSSOUserDeleted
+			}
+			role, models, teams, err := u.newUserDefaults(ctx)
 			if err != nil {
 				return err
 			}
@@ -380,6 +406,13 @@ func (u *Users) upsertSSOUser(ctx context.Context, c oidcClaims) (User, error) {
 				INSERT INTO app_user (user_id, user_email, user_alias, user_role, models, sso_user_id, metadata)
 				VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+userColumns,
 				userID, nullIfEmpty(email), nullIfEmpty(alias), role, models, c.Subject, map[string]any{"auth_provider": "generic"})
+			if err != nil {
+				return err
+			}
+			// 지워진 팀은 건너뛴다(설정에 남은 팀 하나 때문에 로그인이 막히면 안 된다)
+			_, err = u.db.Q(ctx).Exec(ctx, `
+				INSERT INTO team_member (team_id, user_id, role)
+				SELECT team_id, $1, $2 FROM team WHERE team_id = ANY($3) ON CONFLICT DO NOTHING`, result.UserID, TeamRoleUser, teams)
 			return err
 		}
 		if err != nil {
@@ -388,6 +421,8 @@ func (u *Users) upsertSSOUser(ctx context.Context, c oidcClaims) (User, error) {
 		// 이메일만 같다고 남의 계정에 들어오면 안 된다. 이미 다른 SSO 주체에 묶인 계정은 거부하고,
 		// 아직 SSO 에 묶이지 않은 계정(관리자가 만든 계정)은 IdP 가 이메일을 확인하지 않았으면 묶지 않는다(litellm 은 둘 다 안 본다, 설계 9장)
 		switch {
+		case existing.Disabled():
+			return errUserDisabled
 		case existing.SSOUserID != nil && *existing.SSOUserID != c.Subject:
 			return errSSOSubjectMismatch
 		case existing.SSOUserID == nil && c.EmailVerified != nil && !*c.EmailVerified:
@@ -409,28 +444,38 @@ const DefaultUserParamsSetting = "default_internal_user_params"
 var (
 	errSSOSubjectMismatch = errors.New("이 이메일은 다른 SSO 주체에 묶여 있다")
 	errSSOEmailUnverified = errors.New("IdP 가 확인하지 않은 이메일로 기존 계정에 들어올 수 없다")
+	errSSOUserDeleted     = errors.New("관리자가 지운 사용자다. 관리자가 다시 만들어야 들어올 수 있다")
+	errUserDisabled       = errors.New("정지한 계정이다")
 )
 
-// newUserDefaults 는 SSO 로 처음 들어온 사용자의 역할·모델이다. 대시보드 "Default User Settings"
-// (litellm default_internal_user_params)에 값이 있으면 그것을, 없으면 litellm 기본(internal_user_viewer, 모델 없음)을 쓴다
-func (u *Users) newUserDefaults(ctx context.Context) (core.Role, []string, error) {
+// userDisabledError 는 정지한 계정의 요청을 막는 오류다(SEC-05)
+func userDisabledError(userID string) core.ProxyError {
+	return core.ProxyError{Status: 403, Type: "auth_error", Param: "None",
+		Message: "User '" + userID + "' is disabled. Ask an admin to re-enable the account."}
+}
+
+// userDeletedError 는 지운 사용자의 SSO 토큰으로 계정을 다시 만들려는 요청의 오류다(SEC-05)
+func userDeletedError() core.ProxyError {
+	return core.ProxyError{Status: 403, Type: "auth_error", Param: "None",
+		Message: "This account was deleted by an admin. Ask an admin to re-create it."}
+}
+
+// newUserDefaults 는 SSO 로 처음 들어온 사용자의 역할·모델·팀이다. 대시보드 "Default User Settings"
+// (litellm default_internal_user_params)에 값이 있으면 그것을, 없으면 litellm 기본(internal_user_viewer, 모델·팀 없음)을 쓴다
+func (u *Users) newUserDefaults(ctx context.Context) (role core.Role, models, teams []string, err error) {
 	stored, err := core.NewSettings(u.db).Get(ctx, DefaultUserParamsSetting)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
-	role := core.RoleInternalUserViewer
+	role = core.RoleInternalUserViewer
 	if r, ok := stored["user_role"].(string); ok && r != "" {
 		role = core.Role(r)
 	}
-	models := []string{}
-	if list, ok := stored["models"].([]any); ok {
-		for _, m := range list {
-			if s, ok := m.(string); ok {
-				models = append(models, s)
-			}
-		}
+	models = stringList(stored["models"])
+	if models == nil {
+		models = []string{} // app_user.models 는 NOT NULL 이다
 	}
-	return role, models, nil
+	return role, models, stringList(stored["teams"]), nil
 }
 
 func nullIfEmpty(s string) *string {

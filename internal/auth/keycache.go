@@ -27,10 +27,12 @@ func TokenOf(keyOrHash string) string {
 
 // resolvedKey 는 검증에 필요한 것을 한 번에 읽어 둔 키다. 만료는 시각이 지나면 바뀌므로 캐시하지 않고 매번 본다
 type resolvedKey struct {
-	key         Key
-	role        core.Role // 키 소유자의 역할. 사용자 행이 없으면 빈 문자열(litellm 의 role=None)
-	teamBlocked bool
-	teamModels  []string
+	key  Key
+	role core.Role // 키 소유자의 역할. 사용자 행이 없으면 빈 문자열(litellm 의 role=None)
+	// 키 소유자가 정지한 계정이다(SEC-05)
+	userDisabled bool
+	teamBlocked  bool
+	teamModels   []string
 	// 팀의 metadata. 가드레일 설정(guardrails.go)을 읽는다
 	teamMetadata map[string]any
 	// 키가 프로젝트에 속할 때의 프로젝트 차단 여부와 허용 모델
@@ -114,7 +116,7 @@ func (c *KeyCache) forgetProject(projectID string) {
 	})
 }
 
-// forgetUser 는 사용자 역할이 바뀌거나 지울 때 그 사용자 키를 모두 지운다
+// forgetUser 는 사용자 역할·정지가 바뀌거나 지울 때 그 사용자 키를 모두 지운다
 func (c *KeyCache) forgetUser(userIDs ...string) {
 	c.removeWhere(func(_ string, r resolvedKey) bool {
 		return r.key.UserID != nil && slices.Contains(userIDs, *r.key.UserID)

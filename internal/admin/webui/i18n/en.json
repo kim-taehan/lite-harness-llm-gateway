@@ -518,5 +518,7 @@
   "people.bulkNothing": "Pick at least one thing to change",
   "people.bulkDone": "Changed {n} people",
   "people.bulkPartial": "{ok} changed, {failed} failed",
-  "teams.addManyUnknown": "{n} not registered yet: {emails}. Adding them creates new accounts with these emails. If there is no typo, press again."
+  "teams.addManyUnknown": "{n} not registered yet: {emails}. Adding them creates new accounts with these emails. If there is no typo, press again.",
+  "settings.defaultTeams": "Default teams",
+  "settings.defaultTeamsHint": "People signing in with SSO for the first time join these teams as members. If none are chosen they start without a team and can join an open team themselves."
 }

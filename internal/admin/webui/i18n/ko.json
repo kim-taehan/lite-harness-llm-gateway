@@ -518,5 +518,7 @@
   "people.bulkNothing": "바꿀 항목을 하나 이상 고르세요",
   "people.bulkDone": "{n}명을 바꿨습니다",
   "people.bulkPartial": "{ok}명 바꿈, {failed}명 실패",
-  "teams.addManyUnknown": "아직 없는 사람 {n}명: {emails}. 이대로 넣으면 이 이메일로 새 계정이 만들어집니다. 오타가 없으면 한 번 더 누르세요."
+  "teams.addManyUnknown": "아직 없는 사람 {n}명: {emails}. 이대로 넣으면 이 이메일로 새 계정이 만들어집니다. 오타가 없으면 한 번 더 누르세요.",
+  "settings.defaultTeams": "기본 팀",
+  "settings.defaultTeamsHint": "SSO 로 처음 들어온 사람을 이 팀의 팀원으로 넣습니다. 고르지 않으면 팀 없이 들어오고, 스스로 들어갈 수 있는 팀에서 직접 고릅니다."
 }

@@ -128,15 +128,22 @@ const ROLES = ['internal_user', 'internal_user_viewer', 'proxy_admin_viewer', 'p
 
 /** SSO 로 처음 들어온 사용자와 초대 없이 만든 사용자가 받는 값 */
 async function userDefaults(card) {
-  const values = (await get('/get/internal_user_settings'))?.values || {}
+  const [settings, teamList] = await Promise.all([get('/get/internal_user_settings'), get('/team/list')])
+  const values = settings?.values || {}
   const role = select(ROLES.map((r) => [r, t(`role.${r}`)]), values.user_role || 'internal_user_viewer')
   const budget = numberInput(values.max_budget)
   const period = periodSelect(values.budget_duration)
   const models = await modelPicker(values.models || [])
+  // SSO 로 처음 들어온 사람이 팀원으로 들어갈 팀(여럿 가능)
+  const name = (team) => team.team_alias || team.team_id
+  const teams = (teamList || []).sort((a, b) => name(a).localeCompare(name(b)))
+    .map((team) => ({ id: team.team_id, label: name(team), input: el('input', { type: 'checkbox', checked: (values.teams || []).includes(team.team_id) }) }))
   card.replaceChildren(el('h2', {}, t('settings.userTitle')), el('p', { class: 'muted' }, t('settings.userLead')),
     el('div', { class: 'row' }, field(t('users.role'), role), field(t('limits.maxBudget'), budget), field(t('limits.period'), period)),
     models.node,
-    saveButton(() => patch('/update/internal_user_settings', { user_role: role.value, max_budget: numberOrNull(budget), budget_duration: period.value || null, models: models.read() })))
+    field(t('settings.defaultTeams'), teams.length ? el('div', { class: 'checks' }, teams.map((b) => el('label', { class: 'check' }, b.input, b.label)))
+      : el('p', { class: 'muted' }, t('teampick.settingsEmpty')), t('settings.defaultTeamsHint')),
+    saveButton(() => patch('/update/internal_user_settings', { user_role: role.value, max_budget: numberOrNull(budget), budget_duration: period.value || null, models: models.read(), teams: teams.filter((b) => b.input.checked).map((b) => b.id) })))
 }
 
 /** 일반 사용자가 "내 화면"에서 스스로 들어갈 수 있는 팀(litellm available_teams). 들어가면 팀원(user)이 된다 */

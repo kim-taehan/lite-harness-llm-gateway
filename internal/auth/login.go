@@ -233,6 +233,12 @@ func (l *Login) ssoUser(w http.ResponseWriter, r *http.Request, verifier string)
 		core.ProxyError{Status: 403, Type: "auth_error", Param: "None",
 			Message: "This account already exists. Verify your email at the identity provider before signing in with SSO."}.Write(w)
 		return User{}, false
+	case errors.Is(err, errSSOUserDeleted):
+		userDeletedError().Write(w)
+		return User{}, false
+	case errors.Is(err, errUserDisabled):
+		core.ProxyError{Status: 403, Type: "auth_error", Param: "None", Message: "This account is disabled. Ask an admin to re-enable it."}.Write(w)
+		return User{}, false
 	case err != nil:
 		l.logger.Error("SSO 사용자 저장 실패", "err", err)
 		detail(w, http.StatusInternalServerError, "Failed to retrieve user information from SSO")
@@ -269,6 +275,12 @@ func (l *Login) passwordSignIn(w http.ResponseWriter, r *http.Request) {
 
 // finishSignIn 은 로그인한 사용자의 팀을 세션에 담고 코드 확인 화면을 보인다(SSO·비밀번호 공통)
 func (l *Login) finishSignIn(w http.ResponseWriter, r *http.Request, loginID string, user User) {
+	if user.Disabled() {
+		// 비밀번호가 맞아도 정지한 계정에는 CLI 세션을 내주지 않는다(SEC-05)
+		l.record(r, "login_failed", user.UserID, map[string]any{"method": "cli", "reason": "disabled"})
+		detail(w, http.StatusForbidden, "This account is disabled. Ask an admin to re-enable it.")
+		return
+	}
 	teams, err := l.teamDetails(r.Context(), user.UserID)
 	if err != nil {
 		l.logger.Error("로그인 팀 읽기 실패", "err", err)

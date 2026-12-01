@@ -262,6 +262,62 @@ func TestSSOUser_NewUserGetsDefaultUserSettings(t *testing.T) {
 	}
 }
 
+// 처음 들어온 SSO 사용자는 "새 사용자 기본값"의 팀에 팀원(user)으로 들어간다(litellm default_internal_user_params.teams).
+// 지워진 팀은 건너뛰고, 이미 있던 사용자의 소속은 바꾸지 않는다
+func TestSSOUser_NewUserJoinsDefaultTeams(t *testing.T) {
+	db, _ := dbtest.Open(t)
+	cache := NewKeyCache(time.Minute, time.Now)
+	users := NewUsers(db, cache)
+	teams := NewTeams(db, users, cache)
+	ctx := t.Context()
+	if _, err := teams.Create(ctx, NewTeam{TeamID: ptr("t1")}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := users.upsertSSOUser(ctx, oidcClaims{Subject: "old", Email: "old@corp.local"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.NewSettings(db).Merge(ctx, DefaultUserParamsSetting, map[string]any{"teams": []string{"t1", "gone"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	fresh, err := users.upsertSSOUser(ctx, oidcClaims{Subject: "new", Email: "new@corp.local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok, err := teams.MembershipIn(ctx, "t1", fresh.UserID); err != nil || !ok || m.Role != TeamRoleUser {
+		t.Errorf("새 사용자는 기본 팀의 팀원이어야 한다: %+v %v %v", m, ok, err)
+	}
+	if _, err := users.upsertSSOUser(ctx, oidcClaims{Subject: "old", Email: "old@corp.local"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := teams.MembershipIn(ctx, "t1", "old@corp.local"); ok {
+		t.Error("이미 있던 사용자는 기본 팀에 넣지 않는다")
+	}
+}
+
+// litellm 에서 옮긴 사용자는 user_id 가 이메일이 아닌 UUID 다. SSO 로 들어오면 이메일로 그 계정에 이어져야 한다(새 계정을 만들다 이메일 중복으로 실패하면 안 된다)
+func TestSSOUser_LinksMigratedUserByEmail(t *testing.T) {
+	db, _ := dbtest.Open(t)
+	users := NewUsers(db, NewKeyCache(time.Minute, time.Now))
+	ctx := t.Context()
+	no, yes := false, true
+
+	if _, _, err := users.Create(ctx, NewUser{UserID: ptr("384dfe5d-e9e4-4299-b523-d89cde097e97"), UserEmail: ptr("Park@corp.local")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := users.upsertSSOUser(ctx, oidcClaims{Subject: "park-sub", Email: "park@corp.local", EmailVerified: &no}); !errors.Is(err, errSSOEmailUnverified) {
+		t.Errorf("확인 안 된 이메일은 옮긴 계정에도 묶지 않는다: %v", err)
+	}
+	linked, err := users.upsertSSOUser(ctx, oidcClaims{Subject: "park-sub", Email: "park@corp.local", EmailVerified: &yes})
+	if err != nil || linked.UserID != "384dfe5d-e9e4-4299-b523-d89cde097e97" || linked.SSOUserID == nil || *linked.SSOUserID != "park-sub" {
+		t.Fatalf("이메일로 옮긴 계정에 이어야 한다: %+v %v", linked, err)
+	}
+	// 다음 로그인도 같은 계정이다
+	if again, err := users.upsertSSOUser(ctx, oidcClaims{Subject: "park-sub", Email: "park@corp.local"}); err != nil || again.UserID != linked.UserID {
+		t.Errorf("다시 로그인: %+v %v", again, err)
+	}
+}
+
 func TestSSOUser_DoesNotTakeOverAnotherIdentity(t *testing.T) {
 	db, _ := dbtest.Open(t)
 	users := NewUsers(db, NewKeyCache(time.Minute, time.Now))
