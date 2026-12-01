@@ -1,4 +1,4 @@
-// 설정(관리자): IP 허용 목록, 새 사용자·새 팀 기본값, 프로바이더 예산, 라우팅·접근 그룹 보기. 카드마다 따로 저장한다
+// 설정(관리자): 일반 설정(본문 저장·재시도·쿨다운·폴백), IP 허용 목록, 새 사용자·새 팀 기본값, 프로바이더 예산, 접근 그룹 보기. 카드마다 따로 저장한다
 
 import { get, post, patch, api } from '../api.js'
 import { t, formatNumber } from '../i18n.js'
@@ -6,7 +6,7 @@ import { el, field, table, action, select, loadFailed, confirmDialog, toast, toa
 import { modelPicker } from '../forms.js'
 
 export async function render(root) {
-  for (const section of [ipAllowlist, userDefaults, joinableTeams, teamDefaults, providerBudgets, readOnly]) {
+  for (const section of [generalSettings, ipAllowlist, userDefaults, joinableTeams, teamDefaults, providerBudgets, readOnly]) {
     const card = el('div', { class: 'card' })
     root.append(card)
     try {
@@ -35,6 +35,57 @@ const saveButton = (onclick) => {
   return button
 }
 const periodSelect = (value) => select([['', t('limits.periodNone')], ['1d', t('limits.period1d')], ['7d', t('limits.period7d')], ['30d', t('limits.period30d')]], value || '')
+
+const BODY_LOGGING = 'store_prompts_in_spend_logs'
+// [칸 이름, 최솟값, 최댓값, 정수만]. 범위는 서버 검사(inference/routersettings.go)와 같다
+const ROUTER_NUMBERS = [['num_retries', 0, 10, true], ['retry_after', 0, 60, false], ['allowed_fails', 0, null, true], ['cooldown_time', 0, null, false]]
+
+/** 칸이 비었으면 null(기본값으로 되돌린다). 범위를 벗어나면 저장하지 않는다 */
+function readRouterNumber({ name, min, max, whole, input }) {
+  const raw = input.value.trim()
+  if (raw === '' && !input.validity.badInput) return null
+  const n = Number(raw)
+  if (raw === '' || !Number.isFinite(n) || n < min || (max != null && n > max) || (whole && !Number.isInteger(n))) {
+    throw new Error(t('general.invalidNumber', { field: t(`general.${name}`) }))
+  }
+  return n
+}
+
+/** 폴백은 한 줄에 "모델 = 폴백1, 폴백2". 모델 이름에 ':' 가 들어갈 수 있어(ollama) '=' 로 가른다 */
+function parseFallbacks(text) {
+  return text.split('\n').map((line) => line.trim()).filter(Boolean).map((line) => {
+    const [model, targets, extra] = line.split('=').map((part) => part.trim())
+    const names = (targets || '').split(',').map((name) => name.trim()).filter(Boolean)
+    if (extra !== undefined || !model || !names.length) throw new Error(t('general.fallbackInvalid', { line }))
+    return { [model]: names }
+  })
+}
+
+/** 게이트웨이 동작을 바로 바꾸는 설정(본문 저장·재시도·쿨다운·폴백). 비운 칸은 기본값이다. 다른 인스턴스에는 30초 안에 반영된다 */
+async function generalSettings(card) {
+  const [config, router] = await Promise.all([get('/config/list', { config_type: 'general_settings' }), get('/router/settings')])
+  const current = router?.current_values || {}
+  const bodyLogging = el('input', { type: 'checkbox', checked: (config || []).find((f) => f.field_name === BODY_LOGGING)?.field_value === true })
+  const numbers = ROUTER_NUMBERS.map(([name, min, max, whole]) => ({
+    name, min, max, whole,
+    input: el('input', { type: 'number', min: String(min), max: max == null ? null : String(max), step: whole ? '1' : 'any', placeholder: t('general.default'),
+      value: router?.source?.[name] === 'db' ? current[name] : null }),
+  }))
+  const fallbacks = el('textarea', { rows: '3', class: 'mono', placeholder: 'gpt-4o = gpt-4o-mini, llama3:8b',
+    value: (current.fallbacks || []).flatMap((rule) => Object.entries(rule).map(([model, targets]) => `${model} = ${targets.join(', ')}`)).join('\n') })
+  const numberField = (n) => field(t(`general.${n.name}`), n.input, t(`general.${n.name}Hint`))
+  card.replaceChildren(el('h2', {}, t('general.title')), el('p', { class: 'muted' }, t('general.lead')),
+    field(t('general.bodyLogging'), bodyLogging, t('general.bodyLoggingHint')),
+    el('div', { class: 'row' }, numberField(numbers[0]), numberField(numbers[1])),
+    el('div', { class: 'row' }, numberField(numbers[2]), numberField(numbers[3])),
+    field(t('general.fallbacks'), fallbacks, t('general.fallbacksHint')),
+    saveButton(() => {
+      const routerSettings = Object.fromEntries(numbers.map((n) => [n.name, readRouterNumber(n)]))
+      const rules = parseFallbacks(fallbacks.value)
+      routerSettings.fallbacks = rules.length ? rules : null
+      return post('/config/update', { general_settings: { [BODY_LOGGING]: bodyLogging.checked }, router_settings: routerSettings })
+    }))
+}
 
 /** 허용 목록이 비어 있으면 모든 IP 를 받는다. 자기 IP 를 빼면 잠기니 확인을 받는다 */
 async function ipAllowlist(card) {
@@ -157,14 +208,10 @@ async function providerBudgets(card) {
   await draw()
 }
 
-/** 라우팅 설정과 접근 그룹은 읽기만 한다(바꾸는 화면은 필요해지면 더한다) */
+/** 접근 그룹은 읽기만 한다(바꾸는 화면은 필요해지면 더한다) */
 async function readOnly(card) {
-  const [router, groups] = await Promise.all([get('/router/settings'), get('/access_group/list')])
-  const current = router?.current_values || {}
+  const groups = await get('/access_group/list')
   card.replaceChildren(
-    el('details', {}, el('summary', {}, t('settings.routerTitle')),
-      el('table', { class: 'kv mt' }, el('tbody', {}, (router?.fields || []).map((f) =>
-        el('tr', {}, el('th', {}, f.ui_field_name || f.field_name), el('td', { class: 'mono' }, JSON.stringify(current[f.field_name] ?? f.field_value ?? f.field_default))))))),
     el('details', {}, el('summary', {}, t('settings.groupsTitle')),
       table({
         rows: groups?.access_groups || [], empty: t('settings.groupsEmpty'),

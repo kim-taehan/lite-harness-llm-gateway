@@ -80,6 +80,7 @@ function teamDrawer(team, s, usage, tree, reload, close) {
         [t('nav.projects'), projectLinks(tree.projects.filter((p) => p.team_id === team.team_id))],
         [t('teams.models'), modelSummary(team.models)], [t('teams.limits'), limitSummary(team)], [t('teams.guardrails'), (team.metadata?.guardrails || []).join(', ') || null]]) },
       memberSection(team, s, reload),
+      permissionSection(team, s),
     ],
     actions: s.isAdmin ? [
       { label: t('common.edit'), onclick: () => editTeam(team, reload) },
@@ -196,11 +197,127 @@ function memberSection(team, s, reload) {
       await post('/team/member_add', { team_id: team.team_id, member: { user_email: email.value.trim(), role: 'user' } })
       email.value = ''
     }))
-    addRow = el('div', { class: 'add-row' }, email, add)
+    const many = el('button', { class: 'btn small ghost', type: 'button', onclick: () => addManyMembers(team, refresh) }, t('teams.addMany'))
+    addRow = el('div', { class: 'add-row' }, email, add, many)
   }
   return { title: t('teams.membersCount', { n: people(team).length }), body: el('div', {}, list, addRow) }
 }
 
+/** 붙여 넣은 글에서 이메일을 뽑는다(줄·쉼표·공백으로 나눔, 대소문자 무시하고 겹친 것은 하나로) */
+function parseEmails(text) {
+  const seen = new Map()
+  for (const part of text.split(/[\s,;]+/)) {
+    if (part && !seen.has(part.toLowerCase())) seen.set(part.toLowerCase(), part)
+  }
+  return [...seen.values()]
+}
+
+/** 여러 명을 한 번에 팀에 넣는다. 이미 팀원이거나 형식이 틀린 이메일은 보내기 전에 걸러 결과에 따로 보인다 */
+function addManyMembers(team, refresh) {
+  const text = el('textarea', { rows: '8', placeholder: 'kim@example.com\nlee@example.com' })
+  const role = select([['user', t('teamRole.user')], ['admin', t('teamRole.admin')]], 'user')
+  modal({
+    title: t('teams.addManyTitle', { team: team.team_alias || team.team_id }),
+    body: el('div', {},
+      field(t('teams.addManyEmails'), text, t('teams.addManyHint')),
+      field(t('teams.role'), role)),
+    actions: [
+      { label: t('common.cancel') },
+      {
+        label: t('teams.addManySubmit'), kind: 'primary', onclick: async () => {
+          const emails = parseEmails(text.value)
+          if (!emails.length) {
+            toast(t('teams.addManyEmpty'), 'error')
+            return false
+          }
+          const members = new Set(people(team).map((m) => (m.user_email || '').toLowerCase()))
+          const invalid = emails.filter((e) => !/^[^@\s]+@[^@\s]+$/.test(e))
+          const already = emails.filter((e) => !invalid.includes(e) && members.has(e.toLowerCase()))
+          const fresh = emails.filter((e) => !invalid.includes(e) && !already.includes(e))
+          let results = []
+          if (fresh.length) {
+            const data = await post('/team/bulk_member_add', { team_id: team.team_id, members: fresh.map((e) => ({ user_email: e, role: role.value })) })
+            results = data?.results || []
+            await refresh()
+          }
+          showAddResult(results, already, invalid)
+        },
+      },
+    ],
+  })
+}
+
+function showAddResult(results, already, invalid) {
+  const added = results.filter((r) => r.success).map((r) => r.user_email || r.user_id)
+  // 서버는 한 트랜잭션이라 실패하면 모두 같은 사유다. 그래도 사유별로 묶어 보인다
+  const failed = new Map()
+  for (const r of results.filter((x) => !x.success)) failed.set(r.error, [...(failed.get(r.error) || []), r.user_email || r.user_id])
+  const group = (label, emails) => emails.length ? [el('div', { class: 'result-label' }, label), el('div', { class: 'muted small' }, emails.join(', '))] : null
+  modal({
+    title: t('teams.addManyDone'),
+    body: el('div', {},
+      group(t('teams.addManyAdded', { n: added.length }), added),
+      group(t('teams.addManyAlready', { n: already.length }), already),
+      group(t('teams.addManyInvalid', { n: invalid.length }), invalid),
+      [...failed].map(([reason, emails]) => [group(t('teams.addManyFailed', { n: emails.length }), emails), el('p', { class: 'error-text' }, reason)])),
+    actions: [{ label: t('common.done'), kind: 'primary' }],
+  })
+}
+
+// 팀원(role=user)에게 줄 수 있는 일. 서버가 실제로 이 라우트로 막는 것만 보인다.
+// 그 밖의 라우트(/key/list·/key/bulk_update 등)는 저장만 되고 아무것도 막지 않아 화면에 두지 않는다
+const MEMBER_PERMISSIONS = [
+  ['generate', ['/key/generate']],
+  ['serviceAccount', ['/key/service-account/generate']],
+  ['update', ['/key/update']],
+  ['regenerate', ['/key/regenerate']],
+  ['delete', ['/key/delete']],
+  ['block', ['/key/block', '/key/unblock']],
+  ['resetSpend', ['/key/{key_id}/reset_spend']],
+  ['activity', ['/team/daily/activity']],
+  ['logs', ['/spend/logs']],
+]
+
+/** 서랍의 팀원 권한 칸. 관리자와 그 팀의 팀 관리자만 본다(API 도 둘만 허락한다) */
+function permissionSection(team, s) {
+  const manages = s.isAdmin || people(team).some((m) => m.user_id === s.userId && m.role === 'admin')
+  if (!manages) return null
+  const body = el('div', {}, loading())
+  const load = async () => {
+    try {
+      const data = await get('/team/permissions_list', { team_id: team.team_id })
+      body.replaceChildren(permissionForm(team.team_id, data?.team_member_permissions || []))
+    } catch (error) {
+      body.replaceChildren(loadFailed(error, load))
+    }
+  }
+  load()
+  return { title: t('teams.permissions'), body }
+}
+
+function permissionForm(teamID, granted) {
+  const shown = new Set(MEMBER_PERMISSIONS.flatMap(([, routes]) => routes))
+  const boxes = MEMBER_PERMISSIONS.map(([name, routes]) => ({
+    name, routes, input: el('input', { type: 'checkbox', checked: routes.every((r) => granted.includes(r)) }),
+  }))
+  const save = el('button', { class: 'btn small', type: 'button' }, t('common.save'))
+  save.addEventListener('click', async () => {
+    // API 가 목록을 통째로 바꾸므로 화면에 없는 라우트(/key/info 등)는 그대로 실어 보낸다
+    const next = [...granted.filter((r) => !shown.has(r)), ...boxes.filter((b) => b.input.checked).flatMap((b) => b.routes)]
+    try {
+      await post('/team/permissions_update', { team_id: teamID, team_member_permissions: next })
+      granted = next
+      toast(t('common.saved'))
+    } catch (error) {
+      toastError(error)
+    }
+  })
+  return el('div', {},
+    el('p', { class: 'muted small m0' }, t('teams.permissionsLead')),
+    el('div', { class: 'perm-list' }, boxes.map((b) => el('label', { class: 'check' }, b.input,
+      el('span', {}, t(`teamPerm.${b.name}`), el('span', { class: 'muted small mono perm-route' }, b.routes.join(' · ')))))),
+    save)
+}
 
 function memberLimitSummary(budget) {
   if (!budget) return t('limits.none')

@@ -3,7 +3,10 @@
 
 import { get, post, patch } from '../api.js'
 import { t, formatNumber } from '../i18n.js'
-import { el, field, modal, confirmDialog, badge, listDrawer, drawerPanel, facts, toolbar, stateLabel, loading, loadFailed, select, toast, toastError } from '../ui.js'
+import { el, field, modal, confirmDialog, badge, listDrawer, drawerPanel, facts, toolbar, stateLabel, loading, loadFailed, select, toast, toastError, meter } from '../ui.js'
+import { lastDays, dayBars } from '../trend.js'
+
+const TOP_USERS = 3
 
 // 폐쇄망 업스트림: vLLM 등 OpenAI 호환 서버와 Ollama
 const providers = () => [['openai', t('models.providerOpenai')], ['ollama', 'Ollama']]
@@ -54,6 +57,7 @@ function modelDrawer(m, s, stats, reload, close) {
     head: { title: m.model_name, sub: stateLabel(...modelState(m, stat)) }, onClose: close,
     sections: [
       { title: t('models.today'), body: facts([[t('models.todayRequests'), formatNumber(stat.requests)], [t('logs.failure'), formatNumber(stat.failed)], [t('logs.tokens'), formatNumber(stat.tokens)], [t('models.firstToken'), ttft(stat)]]) },
+      s.canViewAll ? weekSection(m.model_name) : null,
       {
         title: t('models.upstream'), body: facts([
           [t('models.provider'), m.litellm_params?.model], [t('models.apiBase'), el('span', { class: 'mono' }, m.litellm_params?.api_base || '—')],
@@ -73,6 +77,67 @@ function modelDrawer(m, s, stats, reload, close) {
       await reload()
     }) } : null,
   })
+}
+
+/**
+ * 최근 7일(UTC 날짜) 이 모델의 요청·실패율·토큰·걸린 시간·첫 토큰, 날짜별 막대, 많이 쓴 사람.
+ * 일반 사용자에게는 자기 것만 오므로 모두를 보는 관리자에게만 보인다
+ */
+function weekSection(model) {
+  const body = el('div', { class: 'trend' }, loading())
+  async function load() {
+    body.replaceChildren(loading())
+    const dates = lastDays(7)
+    const range = { start_date: dates[0], end_date: dates.at(-1), model }
+    try {
+      // 사람 목록은 서버가 금액순으로 주므로(단가 0 이면 순서가 없다) 넉넉히 받아 토큰순으로 다시 고른다
+      const [daily, people, week] = await Promise.all([
+        get('/user/daily/activity/aggregated', range),
+        get('/user/daily/activity/aggregated/users', { ...range, limit: 100 }),
+        get('/gateway/today', { days: 7 }),
+      ])
+      const ttftStat = (week.models || []).find((s) => s.model === model)
+      body.replaceChildren(...weekBody(daily?.results || [], dates, people?.users || [], ttftStat))
+    } catch (error) {
+      body.replaceChildren(loadFailed(error, load))
+    }
+  }
+  load()
+  return { title: t('today.range7'), body }
+}
+
+function weekBody(results, dates, people, ttftStat) {
+  const byDate = Object.fromEntries(results.map((r) => [r.date, r.metrics || {}]))
+  const days = dates.map((date) => ({ date, tokens: byDate[date]?.total_tokens || 0, requests: byDate[date]?.api_requests || 0 }))
+  const sum = (name) => results.reduce((total, r) => total + (r.metrics?.[name] || 0), 0)
+  const requests = sum('api_requests')
+  if (!requests) return [el('p', { class: 'muted m0' }, t('trend.empty'))]
+  const tokens = sum('total_tokens')
+  const timed = sum('timed_requests')
+  const latency = timed ? t('models.seconds', { s: (sum('total_response_time_ms') / timed / 1000).toFixed(1) }) : '—'
+  return [
+    facts([
+      [t('today.requests'), formatNumber(requests)],
+      [t('models.failureRate'), t('today.share', { pct: ((sum('failed_requests') / requests) * 100).toFixed(1) })],
+      [t('logs.tokens'), formatNumber(tokens)],
+      [t('models.avgLatency'), latency],
+      [t('models.firstToken'), ttft(ttftStat)],
+    ]),
+    dayBars(days),
+    topPeople(people, tokens),
+  ]
+}
+
+/** 이 모델을 많이 쓴 사람(토큰순). 사람 없는 키(팀 키)는 한 줄로 묶여 온다 */
+function topPeople(people, total) {
+  const rows = people.filter((u) => u.total_tokens > 0).sort((a, b) => b.total_tokens - a.total_tokens).slice(0, TOP_USERS)
+  if (!rows.length || !total) return null
+  return el('div', { class: 'trend-models' }, el('h4', {}, t('today.topPeople')),
+    rows.map((u) => {
+      const name = u.user_email || u.user_alias || u.user_id || t('models.noOwner')
+      return el('div', { class: 'trend-model' }, el('span', { class: 'name', title: name }, name),
+        meter(u.total_tokens, null, { relativeTo: total, right: t('today.share', { pct: Math.round((u.total_tokens / total) * 100) }) }))
+    }))
 }
 
 function price(info) {

@@ -88,12 +88,51 @@ async function peopleTab(root, params, s) {
     draw()
   }, t('people.search'))
   const add = s.isAdmin ? el('button', { class: 'btn primary', type: 'button', onclick: () => addPerson(data, reload) }, t('people.add')) : null
+  // 일괄 바꾸기: 체크한 사람(user_id). 버튼은 한 명 이상 골랐을 때만 보인다
+  const picked = new Set()
+  const bulk = el('button', { class: 'btn hidden', type: 'button', onclick: () => bulkEdit(data.users.filter((u) => picked.has(u.user_id)), async () => {
+    picked.clear()
+    await reload()
+  }) })
+  const showBulk = () => {
+    bulk.textContent = t('people.bulkEdit', { n: picked.size })
+    bulk.classList.toggle('hidden', picked.size === 0)
+  }
   const layout = el('div', { class: 'people' })
-  body.replaceChildren(el('div', { class: 'toolbar' }, search, chips.node, add ? el('div', { class: 'push' }, add) : null), layout)
+  body.replaceChildren(el('div', { class: 'toolbar' }, search, chips.node, add ? el('div', { class: 'push' }, bulk, add) : null), layout)
 
   async function reload() {
     data = await loadAll()
+    for (const id of picked) if (!data.users.some((u) => u.user_id === id)) picked.delete(id)
+    showBulk()
     draw()
+  }
+
+  /** 고르는 칸. actions 칸이라 눌러도 줄 클릭(서랍 열기)이 일어나지 않는다 */
+  function pickColumn(rows) {
+    const boxes = []
+    const all = el('input', { type: 'checkbox', 'aria-label': t('people.pickAll'), checked: rows.length > 0 && rows.every((u) => picked.has(u.user_id)) })
+    all.addEventListener('change', () => {
+      for (const { u, box } of boxes) {
+        box.checked = all.checked
+        if (all.checked) picked.add(u.user_id)
+        else picked.delete(u.user_id)
+      }
+      showBulk()
+    })
+    return {
+      label: all, class: 'actions pick', render: (u) => {
+        const box = el('input', { type: 'checkbox', 'aria-label': u.user_email || u.user_id, checked: picked.has(u.user_id) })
+        box.addEventListener('change', () => {
+          if (box.checked) picked.add(u.user_id)
+          else picked.delete(u.user_id)
+          all.checked = boxes.every((b) => b.box.checked)
+          showBulk()
+        })
+        boxes.push({ u, box })
+        return box
+      },
+    }
   }
 
   function draw() {
@@ -104,6 +143,7 @@ async function peopleTab(root, params, s) {
     const list = table({
       rows, empty: t('people.empty'), onRowClick: (u) => select(u.user_id),
       columns: [
+        ...(s.isAdmin ? [pickColumn(rows)] : []),
         { label: t('people.person'), render: (u) => el('div', { class: 'person' }, avatar(u.user_email || u.user_id, 's'), el('div', {}, el('b', {}, u.user_email || u.user_id), el('span', { class: u.user_role === 'proxy_admin' ? 'admin' : '' }, t(`role.${u.user_role}`)))) },
         { label: t('people.teams'), render: (u) => teamChips(data, u.teams || []) },
         { label: t('people.today'), render: (u) => meter(data.usage[u.user_id]?.tokens || 0, u.tpd_limit ?? null, { size: 'mini' }) },
@@ -274,6 +314,44 @@ function editUser(u, reload) {
         await post('/user/update', { user_id: u.user_id, user_alias: alias.value.trim() || null, user_role: role.value, ...limits.read() })
         await reload()
         toast(t('common.saved'))
+      },
+    }],
+  })
+}
+
+/** 고른 사람들의 역할·하루 토큰 한도를 한 번에. 고르지 않은 항목은 보내지 않아 그대로 둔다 */
+function bulkEdit(users, reload) {
+  const role = select([['', t('people.bulkKeep')], ...['internal_user', 'internal_user_viewer', 'proxy_admin_viewer', 'proxy_admin'].map((r) => [r, t(`role.${r}`)])], '')
+  const changeTpd = el('input', { type: 'checkbox' })
+  const tpd = el('input', { type: 'number', min: '0', step: '1', disabled: true, placeholder: t('limits.none') })
+  changeTpd.addEventListener('change', () => {
+    tpd.disabled = !changeTpd.checked
+    if (changeTpd.checked) tpd.focus()
+  })
+  modal({
+    title: t('people.bulkTitle', { n: users.length }),
+    body: el('div', {},
+      el('p', { class: 'muted' }, users.map((u) => u.user_email || u.user_id).join(', ')),
+      field(t('users.role'), role),
+      el('div', { class: 'field' }, el('label', { class: 'check' }, changeTpd, t('people.bulkTpd')), tpd, el('div', { class: 'hint' }, t('people.bulkTpdHint')))),
+    actions: [{ label: t('common.cancel') }, {
+      label: t('common.save'), kind: 'primary', submit: true, onclick: async () => {
+        const change = {}
+        if (role.value) change.user_role = role.value
+        if (changeTpd.checked) change.tpd_limit = tpd.value.trim() === '' ? null : Number(tpd.value)
+        if (!Object.keys(change).length) {
+          toast(t('people.bulkNothing'), 'error')
+          return false
+        }
+        const data = await post('/user/bulk_update', { users: users.map((u) => ({ user_id: u.user_id, ...change })) })
+        await reload()
+        const failed = (data?.results || []).filter((r) => !r.success)
+        if (!failed.length) return toast(t('people.bulkDone', { n: data?.successful_updates ?? users.length }))
+        modal({
+          title: t('people.bulkPartial', { ok: data.successful_updates, failed: failed.length }),
+          body: el('div', {}, failed.map((r) => el('p', { class: 'm0' }, el('b', {}, users.find((u) => u.user_id === r.user_id)?.user_email || r.user_id), ' — ', el('span', { class: 'error-text' }, r.error)))),
+          actions: [{ label: t('common.done'), kind: 'primary' }],
+        })
       },
     }],
   })

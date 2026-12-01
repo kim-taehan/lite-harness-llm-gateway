@@ -42,7 +42,7 @@ export function usageTrend(kind, id, name) {
 }
 
 /** 오늘(UTC)까지 days 일의 YYYY-MM-DD, 오래된 날부터 */
-function lastDays(days) {
+export function lastDays(days) {
   const now = Date.now()
   return Array.from({ length: days }, (_, i) => new Date(now - (days - 1 - i) * 86400_000).toISOString().slice(0, 10))
 }
@@ -63,8 +63,8 @@ function draw(results, dates, onExport) {
   ]
 }
 
-/** 날짜 막대. 오늘 칸을 강조한다(오늘 화면의 막대와 같은 모양) */
-function dayBars(days) {
+/** 날짜 막대 [{date, tokens, requests}]. 오늘 칸을 강조한다(오늘 화면의 막대와 같은 모양) */
+export function dayBars(days) {
   const max = Math.max(1, ...days.map((d) => d.tokens))
   const label = (date) => new Date(date).toLocaleDateString(currentLang() === 'ko' ? 'ko-KR' : 'en-US', { month: 'numeric', day: 'numeric', timeZone: 'UTC' })
   const box = el('div', { class: 'hours trend-bars', role: 'img', 'aria-label': t('trend.daily') },
