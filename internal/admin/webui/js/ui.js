@@ -181,12 +181,14 @@ export function quotaState(used, limit) {
 
 /**
  * 쿼터 미터(시그니처). 오늘 쓴 양 / 하루 한도와 90% 눈금. 한도가 없으면 막대를 비우고 "한도 없음"을 적는다.
- * opts: size('mini'|'big'), right(오른쪽 글을 바꿀 때), legend(false 면 글을 뺀다)
+ * opts: size('mini'|'big'), right(오른쪽 글을 바꿀 때), relativeTo(견줄 최댓값, 한도 대신), legend(false 면 글을 뺀다)
  */
 export function meter(used, limit, opts = {}) {
   const state = quotaState(used, limit)
   const fill = el('div', { class: 'fill' })
-  fill.style.width = `${limit ? Math.min(100, (used / limit) * 100) : 0}%` // CSSOM 은 CSP 가 막지 않는다
+  // relativeTo: 한도가 아니라 가장 많이 쓴 대상에 견준 막대(기간 보기). 상태색·눈금 없이 길이만 쓴다
+  const width = opts.relativeTo ? used / opts.relativeTo : limit ? used / limit : 0
+  fill.style.width = `${Math.min(100, width * 100)}%` // CSSOM 은 CSP 가 막지 않는다
   const pct = limit ? Math.round((used / limit) * 100) : null
   const right = opts.right ?? (limit == null ? t('meter.noLimit') : state === 'stop' ? t('meter.blocked') : state === 'warn' ? t('meter.soon', { pct }) : `${pct}%`)
   return el('div', { class: `meter ${opts.size || ''} ${state === 'ok' ? '' : state}` },
@@ -256,7 +258,7 @@ export function listDrawer({ columns, empty, idOf, drawer }) {
     list.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.toggle('selected', !!rows[i] && idOf(rows[i]) === selected))
     const row = rows.find((r) => idOf(r) === selected)
     layout.classList.toggle('open', !!row)
-    layout.replaceChildren(list, row ? drawer(row, close) : null)
+    layout.replaceChildren(...(row ? [list, drawer(row, close)] : [list])) // replaceChildren 은 null 을 글자로 넣는다
   }
   return {
     node: layout,

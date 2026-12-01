@@ -4,6 +4,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"time"
 
 	"llm-gateway/internal/core"
@@ -12,6 +13,7 @@ import (
 
 // GET /gateway/today — 관리 화면 "오늘"·"사람"의 쿼터 미터 자료(litellm 에 없는 우리 API, docs/webui.md).
 // 하루 토큰 한도가 다시 세는 UTC 0시부터의 사람·팀·키·모델별 토큰과 하루 한도(tpd_limit)를 한 번에 준다.
+// ?days=7·30 이면 그만큼 앞 날짜의 0시부터 묶고, 시간 칸 대신 날짜 칸(series)을 준다.
 // 관리자(읽기 전용 포함)는 전부, 그 밖의 사용자는 자기 사용량과 소속 팀의 합계만 받는다
 
 type todaySum struct {
@@ -45,11 +47,24 @@ func sumInto(sums map[string]*todaySum, id *string, r limits.TodayRow) {
 	sums[*id].add(r)
 }
 
+// todayDays 는 고를 수 있는 기간(일)이다. 그 밖의 값은 오늘(1)로 본다
+var todayDays = []int{1, 7, 30}
+
 func (h *Handlers) today(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p := principal(ctx)
 	now := h.now().UTC()
 	dayStart := now.Truncate(24 * time.Hour) // UTC 0시(하루 한도가 다시 세는 시각)
+	days := 1
+	if n, err := strconv.Atoi(r.URL.Query().Get("days")); err == nil && slices.Contains(todayDays, n) {
+		days = n
+	}
+	// 오늘이면 시간 칸 24개, 그보다 길면 날짜 칸. 한도(tpd_limit)는 하루 단위라 기간이 길어도 하루 값을 준다
+	since := dayStart.AddDate(0, 0, -(days - 1))
+	bucketSize, buckets := time.Hour, 24
+	if days > 1 {
+		bucketSize, buckets = 24*time.Hour, days
+	}
 	var scope *limits.LogScope
 	if !p.CanViewAll() {
 		teams, err := h.users.TeamIDs(ctx, []string{p.UserID})
@@ -59,20 +74,21 @@ func (h *Handlers) today(w http.ResponseWriter, r *http.Request) {
 		}
 		scope = &limits.LogScope{UserID: p.UserID, TeamIDs: teams[p.UserID]}
 	}
-	rows, err := h.usage.Today(ctx, dayStart, scope)
+	rows, err := h.usage.Today(ctx, since, scope)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
 	}
-	yesterday, err := h.usage.TokensBetween(ctx, dayStart.Add(-24*time.Hour), now.Add(-24*time.Hour), scope)
+	// 견줄 값: 바로 앞 같은 길이의 기간에서 지금과 같은 시점까지(오늘이면 "어제 이 시각까지")
+	window := time.Duration(days) * 24 * time.Hour
+	previous, err := h.usage.TokensBetween(ctx, since.Add(-window), now.Add(-window), scope)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
 	}
 
 	var total todaySum
-	hourly := make([]row, 24)
-	hours := make([]todaySum, 24)
+	slots := make([]todaySum, buckets)
 	users, teams, keys, models := map[string]*todaySum{}, map[string]*todaySum{}, map[string]*todaySum{}, map[string]*todaySum{}
 	for _, tr := range rows {
 		sumInto(teams, tr.TeamID, tr) // 팀 합계는 팀원 모두의 요청이다
@@ -81,14 +97,17 @@ func (h *Handlers) today(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		total.add(tr)
-		hours[tr.Hour].add(tr)
+		if i := int(tr.Hour.Sub(since) / bucketSize); i >= 0 && i < buckets {
+			slots[i].add(tr)
+		}
 		sumInto(users, tr.UserID, tr)
 		sumInto(keys, tr.KeyToken, tr)
 		model := tr.Model
 		sumInto(models, &model, tr)
 	}
-	for i := range hours {
-		hourly[i] = row{"hour": i, "tokens": hours[i].tokens, "requests": hours[i].requests}
+	series := make([]row, buckets)
+	for i := range slots {
+		series[i] = row{"start": since.Add(time.Duration(i) * bucketSize), "tokens": slots[i].tokens, "requests": slots[i].requests}
 	}
 
 	userRows, err := h.todayUsers(r, users)
@@ -110,12 +129,16 @@ func (h *Handlers) today(w http.ResponseWriter, r *http.Request) {
 	for _, name := range slices.Sorted(maps.Keys(models)) {
 		modelRows = append(modelRows, models[name].row(row{"model": name}))
 	}
+	unit := "hour"
+	if days > 1 {
+		unit = "day"
+	}
 	core.WriteJSON(w, http.StatusOK, row{
-		"since": dayStart, "resets_at": dayStart.Add(24 * time.Hour), "now": now,
-		"totals":           total.row(row{"users": len(users)}),
-		"yesterday_tokens": yesterday,
-		"hourly":           hourly,
-		"users":            userRows, "teams": teamRows, "keys": keyRows, "models": modelRows,
+		"days": days, "since": since, "resets_at": dayStart.Add(24 * time.Hour), "now": now,
+		"totals":          total.row(row{"users": len(users)}),
+		"previous_tokens": previous,
+		"unit":            unit, "series": series,
+		"users": userRows, "teams": teamRows, "keys": keyRows, "models": modelRows,
 	})
 }
 

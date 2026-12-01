@@ -10,18 +10,23 @@ export async function render(root, params, s) {
   const body = el('div', {}, loading())
   let teams = []
   let usage = {}
+  // 팀 위아래 단계(조직 → 팀 → 프로젝트). 볼 수 없는 역할이면 빈 목록이다
+  const tree = { orgs: {}, projects: [] }
   let query = ''
   const search = searchBox((q) => {
     query = q
     draw()
   }, t('teams.search'))
-  const view = listDrawer({ columns: columns(() => usage), empty: t('teams.empty'), idOf: (team) => team.team_id, drawer: (team, close) => teamDrawer(team, s, usage, reload, close) })
+  const view = listDrawer({ columns: columns(() => usage), empty: t('teams.empty'), idOf: (team) => team.team_id, drawer: (team, close) => teamDrawer(team, s, usage, tree, reload, close) })
   root.append(toolbar(search, s.isAdmin ? el('button', { class: 'btn primary', type: 'button', onclick: () => editTeam(null, reload) }, t('teams.create')) : null), body)
 
   const draw = () => view.set(teams.filter((team) => !query || [team.team_alias, team.team_id].some((v) => (v || '').toLowerCase().includes(query))))
   async function reload() {
     try {
-      const [list, today] = await Promise.all([get('/team/list'), get('/gateway/today')])
+      const [list, today, orgs, projects] = await Promise.all([get('/team/list'), get('/gateway/today'),
+        get('/organization/list').catch(() => []), get('/project/list').catch(() => [])])
+      tree.orgs = Object.fromEntries((orgs || []).map((o) => [o.organization_id, o.organization_alias]))
+      tree.projects = projects || []
       teams = list || []
       usage = Object.fromEntries((today.teams || []).map((tm) => [tm.team_id, tm]))
       body.replaceChildren(view.node)
@@ -48,6 +53,11 @@ function columns(usageOf) {
   ]
 }
 
+function projectLinks(projects) {
+  if (!projects.length) return null
+  return el('a', { href: '#/people?tab=projects' }, projects.map((p) => p.project_alias || p.project_id).join(', '))
+}
+
 async function run(call, reload) {
   try {
     await call()
@@ -57,13 +67,16 @@ async function run(call, reload) {
   }
 }
 
-function teamDrawer(team, s, usage, reload, close) {
+function teamDrawer(team, s, usage, tree, reload, close) {
   const use = usage[team.team_id] || { tokens: 0 }
   return drawerPanel({
     head: { title: team.team_alias || team.team_id, sub: t('teams.drawerSub', { n: people(team).length }) }, onClose: close,
     sections: [
       { title: t('people.today'), aside: el('span', { class: 'muted' }, t('people.resets')), body: meter(use.tokens, team.tpd_limit ?? null, { size: 'big' }) },
-      { body: facts([[t('teams.models'), modelSummary(team.models)], [t('teams.limits'), limitSummary(team)], [t('teams.guardrails'), (team.metadata?.guardrails || []).join(', ') || null]]) },
+      { body: facts([
+        [t('nav.organizations'), team.organization_id ? el('a', { href: '#/people?tab=organizations' }, tree.orgs[team.organization_id] || team.organization_id) : null],
+        [t('nav.projects'), projectLinks(tree.projects.filter((p) => p.team_id === team.team_id))],
+        [t('teams.models'), modelSummary(team.models)], [t('teams.limits'), limitSummary(team)], [t('teams.guardrails'), (team.metadata?.guardrails || []).join(', ') || null]]) },
       memberSection(team, s, reload),
     ],
     actions: s.isAdmin ? [

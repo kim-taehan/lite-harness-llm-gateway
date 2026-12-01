@@ -1,5 +1,5 @@
 // 사람: 사용자·팀·키를 한곳에서. 기본 탭은 사람 목록이고, 줄을 누르면 오른쪽 서랍에 그 사람의 모든 것(오늘 쓴 양·팀·키·할 수 있는 일)이 모인다.
-// "사람 추가"는 이메일 → 역할 → 팀 → (선택) 키까지 모달 하나에서 끝낸다. 팀·키 탭은 기존 화면을 그대로 쓴다
+// "사람 추가"는 이메일 → 역할 → 팀 → (선택) 키까지 모달 하나에서 끝낸다. 팀·프로젝트·조직·키 탭은 각 화면을 그대로 쓴다(litellm 의 접근 관리 묶음)
 
 import { get, post, getAllPages } from '../api.js'
 import { t, formatDate, formatNumber } from '../i18n.js'
@@ -7,6 +7,8 @@ import { el, field, modal, confirmDialog, secretBox, table, searchBox, select, c
 import { limitFields } from '../forms.js'
 import * as teamsPage from './teams.js'
 import * as keysPage from './keys.js'
+import * as projectsPage from './projects.js'
+import * as organizationsPage from './organizations.js'
 import { createKey } from './keys.js'
 
 const SYSTEM_USERS = ['default_user_id'] // 사람 계정이 아닌 행(litellm 이 팀을 만들 때 넣는 기본 사용자)
@@ -18,6 +20,8 @@ export function render(root, params, s) {
     tabs: [
       { id: 'people', label: t('people.tabPeople'), render: peopleTab },
       { id: 'teams', label: t('people.tabTeams'), render: teamsPage.render },
+      { id: 'projects', label: t('nav.projects'), render: projectsPage.render },
+      { id: 'organizations', label: t('nav.organizations'), render: organizationsPage.render },
       { id: 'keys', label: t('people.tabKeys'), render: keysPage.render },
     ],
   })
@@ -107,7 +111,7 @@ async function peopleTab(root, params, s) {
     list.querySelectorAll('tbody tr').forEach((tr, i) => tr.classList.toggle('selected', rows[i]?.user_id === selected))
     const person = data.users.find((u) => u.user_id === selected)
     layout.classList.toggle('open', !!person)
-    layout.replaceChildren(list, person ? drawer(person) : null)
+    layout.replaceChildren(...(person ? [list, drawer(person)] : [list])) // replaceChildren 은 null 을 글자로 넣는다
   }
 
   function select(userID) {

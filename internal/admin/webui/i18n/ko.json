@@ -425,5 +425,15 @@
   "guardrails.namedHint": "이름을 지정한 팀·키·요청에만",
   "guardrails.delete": "이 가드레일 삭제",
   "models.seconds": "{s}초",
-  "audit.masterKey": "관리자(마스터 키)"
+  "audit.masterKey": "관리자(마스터 키)",
+  "today.range1": "오늘",
+  "today.range7": "최근 7일",
+  "today.range30": "최근 30일",
+  "today.rangeSub": "{from} ~ {to} · 날짜는 오전 9시에 바뀝니다",
+  "today.rangeTokens": "최근 {n}일 쓴 토큰",
+  "today.vsPrevious": "앞선 {n}일보다 {pct}%",
+  "today.share": "{pct}%",
+  "today.topPeople": "많이 쓴 사람",
+  "today.requestsN": "{n} 요청",
+  "today.noUsage": "사용 기록이 없습니다"
 }

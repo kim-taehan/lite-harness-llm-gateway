@@ -425,5 +425,15 @@
   "guardrails.namedHint": "Only teams, keys and requests that name it",
   "guardrails.delete": "Delete this guardrail",
   "models.seconds": "{s}s",
-  "audit.masterKey": "Admin (master key)"
+  "audit.masterKey": "Admin (master key)",
+  "today.range1": "Today",
+  "today.range7": "7 days",
+  "today.range30": "30 days",
+  "today.rangeSub": "{from} – {to} · days start at 00:00 UTC",
+  "today.rangeTokens": "Tokens in the last {n} days",
+  "today.vsPrevious": "{pct}% vs. the previous {n} days",
+  "today.share": "{pct}%",
+  "today.topPeople": "Top users",
+  "today.requestsN": "{n} requests",
+  "today.noUsage": "No usage yet"
 }

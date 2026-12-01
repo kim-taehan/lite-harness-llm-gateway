@@ -49,8 +49,14 @@ func TestToday_AdminSeesEveryoneUserSeesOnlySelfAndTeamTotals(t *testing.T) {
 	if teams["t1"]["requests"] != 3.0 || teams["t1"]["tpd_limit"] != 5000.0 || teams["idle"] == nil || teams["idle"]["tokens"] != 0.0 {
 		t.Errorf("팀별 = %v", all["teams"])
 	}
-	if keys[kimKey["token"].(string)]["key_alias"] != "kim-work" || len(all["hourly"].([]any)) != 24 || all["resets_at"] == nil {
+	if keys[kimKey["token"].(string)]["key_alias"] != "kim-work" || len(all["series"].([]any)) != 24 || all["unit"] != "hour" || all["resets_at"] == nil {
 		t.Errorf("키별·시간대·리셋 = %v", all)
+	}
+	// 최근 7일: 날짜 칸 7개, 오늘 요청이 마지막 칸에 들어간다
+	week := jsonOf(t, b.do("GET", "/gateway/today?days=7", nil, master))
+	series := week["series"].([]any)
+	if week["unit"] != "day" || len(series) != 7 || series[6].(map[string]any)["requests"] != 3.0 || week["totals"].(map[string]any)["requests"] != 3.0 {
+		t.Errorf("최근 7일 = unit %v, series %v", week["unit"], series)
 	}
 	if models := byField(all["models"], "model"); models["m1"]["requests"] != 3.0 {
 		t.Errorf("모델별 = %v", all["models"])

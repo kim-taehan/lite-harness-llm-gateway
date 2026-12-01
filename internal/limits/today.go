@@ -7,13 +7,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// 관리 화면 "오늘" 의 집계. 하루 토큰 한도(tpd)가 UTC 0시에 다시 세므로 같은 시각부터 묶는다.
+// 관리 화면 "오늘" 의 집계(오늘·최근 7일·최근 30일). 하루 토큰 한도(tpd)가 UTC 0시에 다시 세므로 날짜 경계도 UTC 0시다.
 // 한도가 없는 대상도 보여야 해서 카운터가 아니라 request_log 를 센다(배치만큼, 최대 1초 늦다).
 // 한도 검사에서 거절한 요청은 request_log 에 남지 않으므로 "막힌 요청 수"는 세지 않는다. 막힘은 쓴 양이 한도에 닿았는지로 본다
 
-// TodayRow 는 (UTC 시, 사용자, 팀, 키, 모델) 하나의 합계다. admin 이 사람·팀·키·모델별로 접는다
+// TodayRow 는 (UTC 한 시간, 사용자, 팀, 키, 모델) 하나의 합계다. admin 이 사람·팀·키·모델별, 시간·날짜별로 접는다
 type TodayRow struct {
-	Hour      int // 0~23, UTC
+	Hour      time.Time // 그 시간의 시작(UTC, 정시)
 	UserID    *string
 	TeamID    *string
 	KeyToken  *string
@@ -29,7 +29,7 @@ type TodayRow struct {
 func (q *UsageQuery) Today(ctx context.Context, since time.Time, scope *LogScope) ([]TodayRow, error) {
 	userID, teamIDs := scopeArgs(scope)
 	rows, err := q.db.Q(ctx).Query(ctx, `
-		SELECT extract(hour FROM created_at AT TIME ZONE 'UTC')::int, user_id, team_id, key_token, model,
+		SELECT date_trunc('hour', created_at), user_id, team_id, key_token, model,
 		       sum(prompt_tokens + completion_tokens), count(*), count(*) FILTER (WHERE status <> 'success'),
 		       coalesce(sum(ttft_ms), 0), count(ttft_ms)
 		FROM request_log
