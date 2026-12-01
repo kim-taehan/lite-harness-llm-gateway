@@ -341,7 +341,9 @@ spend 는 `numeric` 으로 저장한다(litellm 은 Float). 스키마 변경은 
 
 **필수 최소 세트**: 키(generate·update·delete·info·list·block·unblock·reset_spend), 팀 CRUD·멤버 add/delete/update·차단, 사용자 CRUD·`/me`, 모델(new·update·delete·info·그룹 정보), 헬스 프로브 3개, Keycloak 로그인·콜백·로그아웃, 사용자·팀 일별 사용량.
 
-**결정(사용자 확인)**: UI 는 **공식 litellm 대시보드**(`../gateway/ui/litellm-dashboard`, Next.js. 이하 `ui/` 경로는 이전 저장소 기준)를 계속 쓴다. 따라서 기존 설계의 자체 `/api/v1/*` spec 은 **폐기**하고, **대시보드가 쓰는 화면에 한해 litellm 관리 API 와 같은 경로·요청·응답 모양**으로 만든다. (`ui/ko-dashboard` 는 저장소에 없고 설계 문서에만 있던 것이라 쓰지 않는다)
+**바뀐 결정(사용자 결정, 2026-11-30)**: litellm 대시보드를 빼고 **자체 관리 화면**을 쓴다(`docs/webui.md`, 설계 `docs/superpowers/specs/2026-11-30-webui-design.md`). 대시보드는 화면이 40개가 넘고 그중 다수가 이 게이트웨이에서 빈 응답이라, 필요한 화면 9개만 둔다. 화면은 아래 litellm 모양 관리 API 를 그대로 부르고, 데스크탑 앱·CLI 도 같은 API 를 쓰므로 API 는 바꾸지 않는다. 아래 대시보드 화면 분류는 이전 결정의 기록이다. 대시보드만 쓰던 빈 응답 엔드포인트(`stubs.go`)는 앱·CLI 가 쓰지 않는 것부터 따로 정리한다.
+
+**이전 결정(사용자 확인)**: UI 는 **공식 litellm 대시보드**(`../gateway/ui/litellm-dashboard`, Next.js. 이하 `ui/` 경로는 이전 저장소 기준)를 계속 쓴다. 따라서 기존 설계의 자체 `/api/v1/*` spec 은 **폐기**하고, **대시보드가 쓰는 화면에 한해 litellm 관리 API 와 같은 경로·요청·응답 모양**으로 만든다. (`ui/ko-dashboard` 는 저장소에 없고 설계 문서에만 있던 것이라 쓰지 않는다)
 
 진행 방식:
 1. **대시보드는 코드 수정 없이 그대로 쓴다**(사용자 결정). 서버 설정 `enabled_ui_pages_internal_users` 는 일반 사용자에게만 적용되고(`leftnav.tsx:142` 의 `!isAdmin` 조건) 관리자 메뉴는 그대로 보인다. 그래서 만들지 않는 기능의 엔드포인트는 **화면이 깨지지 않는 빈 응답**(빈 목록·기본값)으로 답한다. 화면은 `ui/litellm-dashboard/src/app/(dashboard)/` 폴더 기준이고, 아래 분류는 "동작을 보장할 화면"과 "빈 응답으로 두는 화면"이다(폴더 이름만 보고 나눈 것이라 각 화면의 실제 동작은 미확인)
@@ -357,7 +359,7 @@ spend 는 `numeric` 으로 저장한다(litellm 은 Float). 스키마 변경은 
 위험(확인 필요):
 - **유료(premium) 기능은 라이선스로 잠그지 않는다.** 대시보드에 주는 `premium_user` 같은 플래그는 항상 켜진 값으로 줘서 화면이 잠기거나 업셀 문구가 뜨지 않게 한다. 유료 기능이 필요해지면 우리가 직접 만든다(그 전까지는 빈 응답)
 - 안 만드는 기능의 화면이 관리자 메뉴에 그대로 남는다. 빈 응답이 화면을 깨뜨리지 않는지 **화면마다 브라우저로 확인**해야 하고, 깨지는 화면은 그 엔드포인트 응답의 모양을 조정한다(UI 는 고치지 않는다). 확인 전에는 몇 개가 깨질지 알 수 없다
-- **이번에는 백엔드만 바꾼다**(사용자 결정). 대시보드는 지금 소스(`ui/litellm-dashboard`)와 지금 배포 방식(`ui/Dockerfile` 의 nginx 컨테이너가 정적 파일을 서빙)을 그대로 쓰고, nginx 의 백엔드 주소만 새 게이트웨이로 바꾼다. 코드는 수정하지 않고, upstream 대시보드 업데이트는 따라가지 않고 고정한다. 전달 방식은 **실행 파일에 포함**으로 정했다(사용자 결정 2026-11-28, `docs/dashboard.md`): 게이트웨이가 `/ui`·`/_next` 를 직접 내준다. 아래 11장의 nginx 배치는 `DASHBOARD_DIR=none` 으로 빌드하는 경우의 대안이다
+- (2026-11-30 에 자체 관리 화면으로 바뀌었다. 위 "바뀐 결정" 참고. 아래는 그 전 기록이다) **이번에는 백엔드만 바꾼다**(사용자 결정). 대시보드는 지금 소스(`ui/litellm-dashboard`)와 지금 배포 방식(`ui/Dockerfile` 의 nginx 컨테이너가 정적 파일을 서빙)을 그대로 쓰고, nginx 의 백엔드 주소만 새 게이트웨이로 바꾼다. 코드는 수정하지 않고, upstream 대시보드 업데이트는 따라가지 않고 고정한다. 전달 방식은 **실행 파일에 포함**으로 정했다(사용자 결정 2026-11-28, `docs/dashboard.md`): 게이트웨이가 `/ui`·`/_next` 를 직접 내준다. 아래 11장의 nginx 배치는 `DASHBOARD_DIR=none` 으로 빌드하는 경우의 대안이다
 - litellm 의 모양을 따르므로 응답에 litellm 의 유료 기능 빈자리 필드가 남을 수 있다. 계약 테스트에서 필요한 필드만 본다
 
 **litellm 과 다르게 하는 것(버그라서 따르지 않는다, 사용자 결정)** — 근거는 `docs/litellm-inventory/H_team_user_contract.md`
@@ -439,9 +441,7 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 | 작은 사이트 | 게이트웨이 1대 + PostgreSQL (+ Ollama, Keycloak) | 기본. `counter-store=memory` |
 | 확장 | 게이트웨이 N대(로드밸런서 뒤) + PostgreSQL + Redis (+ Ollama, Keycloak) | `counter-store=redis` |
 
-- **대시보드는 게이트웨이 실행 파일에 들어 있다**(2026-11-28, `docs/dashboard.md`). `http(s)://게이트웨이/ui/` 로 열고 같은 출처라 웹 SSO 가 된다. 아래는 대시보드를 따로 내려야 하는 경우(`DASHBOARD_DIR=none` 빌드)의 배치다. 이 nginx 컨테이너(`ui/Dockerfile`)는 정적 파일만 내고 API 를 넘기지 않으며, 배치는 litellm helm 과 같은 두 가지다
-  - **한 호스트**: 앞단(ingress·nginx)이 `/ui`·`/_next`·`/litellm-asset-prefix` 는 대시보드로, 나머지는 게이트웨이로 넘긴다. 같은 출처라 CORS 가 필요 없고 웹 SSO 도 된다(권장)
-  - **호스트 분리**: 대시보드 컨테이너에 `LITELLM_BACKEND_URL=<게이트웨이 주소>` 를 주면 브라우저가 게이트웨이를 직접 부른다. 게이트웨이는 litellm 과 같은 CORS 기본값(모든 출처)으로 받는다(`GATEWAY_CORS_ORIGINS` 로 좁힌다). 이 배치에서 웹 SSO 는 토큰 쿠키가 게이트웨이 호스트에 생겨 대시보드가 읽지 못하므로 되지 않는다(아이디·비밀번호 로그인은 된다)
+- **관리 화면은 게이트웨이 실행 파일에 들어 있다**(2026-11-30, `docs/webui.md`). `http(s)://게이트웨이/ui/` 로 열고 같은 출처라 웹 SSO 가 된다. 따로 내리는 화면 컨테이너는 없다(2026-11-28 까지는 litellm 대시보드를 넣었다)
 - 컨테이너 이미지는 폐쇄망 반입용으로 만든다. 런타임에 아무것도 내려받지 않는다
 - 헬스: liveness·readiness 는 litellm 과 같이 인증 없이 연다. readiness 는 DB 연결(Redis 를 켰으면 Redis 도)을 본다
 

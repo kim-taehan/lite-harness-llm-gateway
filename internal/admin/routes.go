@@ -85,7 +85,7 @@ func (h *Handlers) Routes() []core.Route {
 	route := func(method, path string, access core.Access, handler http.HandlerFunc) core.Route {
 		return core.Route{Method: method, Path: path, Access: access, Handler: handler}
 	}
-	return append(slices.Concat(dashboardRoutes(dashboardAssets()), h.stubRoutes()),
+	return append(slices.Concat(webUIRoutes(), h.stubRoutes()),
 		route(http.MethodPost, "/team/new", adminOnly, h.audited("created", auditTeamTable, idsFrom("team_id"), h.createTeam)),
 		route(http.MethodPost, "/team/update", handlerDecide, h.audited("updated", auditTeamTable, idsFrom("team_id"), h.updateTeam)),
 		route(http.MethodPost, "/team/delete", adminOnly, h.audited("deleted", auditTeamTable, idsFrom("team_ids"), h.deleteTeams)),
@@ -149,6 +149,8 @@ func (h *Handlers) Routes() []core.Route {
 		route(http.MethodGet, "/spend/logs", spendTracking, h.spendLogs),
 		// 대시보드 사용량·로그 화면(N 문서). 범위(자기 것·팀)는 핸들러가 정한다
 		route(http.MethodGet, "/user/daily/activity/aggregated", handlerDecide, h.activity(entityUser, "aggregated")),
+		// 관리 화면 전용(litellm 에 없다). 볼 수 있는 범위는 핸들러가 역할로 정한다
+		route(http.MethodGet, "/gateway/today", handlerDecide, h.today),
 		route(http.MethodGet, "/user/daily/activity/aggregated/keys", handlerDecide, h.activity(entityUser, "keys")),
 		route(http.MethodGet, "/user/daily/activity/aggregated/search", handlerDecide, h.activity(entityUser, "search")),
 		route(http.MethodGet, "/user/daily/activity/aggregated/model_top_keys", handlerDecide, h.activity(entityUser, "model_top_keys")),

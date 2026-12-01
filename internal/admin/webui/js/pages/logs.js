@@ -1,0 +1,118 @@
+// 요청 로그: 기간·상태·모델로 거르고, 줄을 누르면 한 건의 자세한 값을 본다. 일반 사용자는 자기 요청만 받는다(API 가 거른다).
+// 본문(질문·답)은 기본으로 저장하지 않는다(설계 7장)
+
+import { get, getAllPages } from '../api.js'
+import { t, formatNumber, formatDateTime } from '../i18n.js'
+import { el, modal, table, select, stateLabel, loading, loadFailed } from '../ui.js'
+import { loadModelNames } from '../forms.js'
+
+const PAGE_SIZE = 50
+
+/** API 가 받는 형식 "YYYY-MM-DD HH:MM:SS"(UTC) */
+function utc(date) {
+  return date.toISOString().slice(0, 19).replace('T', ' ')
+}
+
+// 로그에는 user_id 만 오는 일이 많아 관리자 화면에서는 이메일로 바꿔 보여 준다
+let emails = {}
+
+async function loadEmails(s) {
+  emails = {}
+  if (!s.canViewAll) return
+  try {
+    for (const u of await getAllPages('/user/list', {}, { list: 'users', size: 'page_size' })) emails[u.user_id] = u.user_email
+  } catch {
+    // 못 읽으면 ID 를 그대로 보여 준다
+  }
+}
+
+export async function render(root, params, s) {
+  await loadEmails(s)
+  const range = select([['1', t('logs.last24h')], ['7', t('logs.last7d')], ['30', t('logs.last30d')]], '1')
+  const status = select([['', t('logs.allStatus')], ['success', t('logs.success')], ['failure', t('logs.failure')]], params.get('status') || '')
+  const model = select([['', t('logs.allModels')], ...(await loadModelNames()).map((name) => [name, name])], '')
+  const body = el('div', {}, loading())
+  const pager = el('div', { class: 'toolbar mt' })
+  let page = 1
+  for (const input of [range, status, model]) {
+    input.addEventListener('change', () => {
+      page = 1
+      reload()
+    })
+  }
+  root.append(el('div', { class: 'toolbar' }, range, status, model), body, pager)
+
+  async function reload() {
+    const end = new Date()
+    const start = new Date(end.getTime() - Number(range.value) * 86400_000)
+    try {
+      const data = await get('/spend/logs/ui', {
+        start_date: utc(start), end_date: utc(end), page, page_size: PAGE_SIZE,
+        status_filter: status.value, model_group: model.value,
+      })
+      body.replaceChildren(table({ rows: data?.data || [], empty: t('logs.empty'), columns: columns(), onRowClick: showDetail }))
+      drawPager(data)
+    } catch (error) {
+      body.replaceChildren(loadFailed(error, reload))
+      pager.replaceChildren()
+    }
+  }
+  function drawPager(data) {
+    const pages = data?.total_pages || 1
+    const move = (to) => () => {
+      page = to
+      reload()
+    }
+    const total = el('span', { class: 'muted' }, t('logs.total', { n: formatNumber(data?.total || 0) }))
+    if (pages <= 1) return pager.replaceChildren(total)
+    pager.replaceChildren(total,
+      el('button', { class: 'btn small', type: 'button', disabled: page <= 1, onclick: move(page - 1) }, t('logs.prev')),
+      el('span', { class: 'muted' }, `${page} / ${pages}`),
+      el('button', { class: 'btn small', type: 'button', disabled: page >= pages, onclick: move(page + 1) }, t('logs.next')))
+  }
+  await reload()
+}
+
+function statusBadge(log) {
+  if (log.status !== 'failure') return stateLabel('ok', t('logs.success'))
+  const code = log.metadata?.error_information?.error_code
+  return stateLabel('stop', code ? `${t('logs.failure')} ${code}` : t('logs.failure'))
+}
+
+function who(log) {
+  return log.metadata?.user_api_key_user_email || emails[log.user] || log.user || '—'
+}
+
+function columns() {
+  return [
+    { label: t('logs.time'), render: (log) => formatDateTime(log.startTime) },
+    { label: t('logs.user'), render: who },
+    { label: t('logs.team'), render: (log) => log.metadata?.user_api_key_team_alias || '—' },
+    { label: t('logs.model'), render: (log) => log.model_group || log.model },
+    { label: t('common.status'), render: statusBadge },
+    { label: t('logs.tokens'), class: 'num', render: (log) => formatNumber(log.total_tokens) },
+    { label: t('logs.latency'), class: 'num', render: (log) => `${formatNumber(log.request_duration_ms)} ms` },
+  ]
+}
+
+function showDetail(log) {
+  const firstToken = log.completionStartTime && log.startTime ? new Date(log.completionStartTime) - new Date(log.startTime) : null
+  const rows = [
+    [t('logs.requestId'), el('span', { class: 'mono' }, log.request_id)],
+    [t('logs.time'), formatDateTime(log.startTime)],
+    [t('logs.user'), who(log)],
+    [t('logs.team'), log.metadata?.user_api_key_team_alias || '—'],
+    [t('logs.key'), log.metadata?.user_api_key_alias || '—'],
+    [t('logs.model'), `${log.model_group || ''} → ${log.model || ''}`],
+    [t('common.status'), statusBadge(log)],
+    [t('logs.promptTokens'), formatNumber(log.prompt_tokens)],
+    [t('logs.completionTokens'), formatNumber(log.completion_tokens)],
+    [t('logs.latency'), `${formatNumber(log.request_duration_ms)} ms`],
+    [t('logs.firstToken'), firstToken != null && firstToken >= 0 ? `${formatNumber(firstToken)} ms` : '—'],
+  ]
+  modal({
+    title: t('logs.detail'), wide: true,
+    body: el('table', { class: 'kv' }, el('tbody', {}, rows.map(([label, value]) => el('tr', {}, el('th', {}, label), el('td', {}, value))))),
+    actions: [{ label: t('common.close') }],
+  })
+}
