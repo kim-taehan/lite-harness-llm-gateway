@@ -106,8 +106,9 @@ func (h *Handlers) handle(w http.ResponseWriter, r *http.Request, api upstreamAP
 	}
 	stream, _ := body["stream"].(bool)
 	disableFallbacks, mockFallbacks := takeFlag(body, "disable_fallbacks"), takeFlag(body, "mock_testing_fallbacks")
+	session := takeSessionID(r, body)
 	h.relay(w, r, relayRequest{api: api, body: body, requested: model, stream: stream, permit: permit, active: usable,
-		disableFallbacks: disableFallbacks, mockFallbacks: mockFallbacks, guardrails: chosen})
+		disableFallbacks: disableFallbacks, mockFallbacks: mockFallbacks, guardrails: chosen, sessionID: session})
 }
 
 // usableDeployments 는 이 요청이 쓸 수 있는 배포 전부다(폴백 모델의 배포도 여기서 고른다). 부른 모델을 쓸 수 없으면 거절 응답이다:

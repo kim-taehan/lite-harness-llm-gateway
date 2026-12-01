@@ -14,7 +14,7 @@ import (
 	"llm-gateway/internal/limits"
 )
 
-// 대시보드 로그 화면(N 6~9장). 우리 request_log 에는 본문·세션·태그·캐시·최종 사용자가 없다(설계 10장: 본문을 남기지 않는다).
+// 대시보드 로그 화면(N 6~9장). 우리 request_log 에는 본문·태그·캐시·최종 사용자가 없다(설계 10장: 본문을 남기지 않는다).
 // 그 칸은 화면이 견디는 빈 값으로 내고, 그 값으로 거르는 필터는 빈 결과로 답한다(무시하면 결과가 너무 많아진다)
 
 const logTimeFormat = "2006-01-02 15:04:05"
@@ -46,7 +46,7 @@ func (h *Handlers) logScope(ctx context.Context, p auth.Principal) (*limits.LogS
 	return &limits.LogScope{UserID: p.UserID, TeamIDs: viewable}, nil
 }
 
-// spendLogsUI 는 GET /spend/logs/ui 다. 표는 늘 group_by_session=true 로 부른다. 우리는 세션이 없어 요청 하나가 세션 하나다
+// spendLogsUI 는 GET /spend/logs/ui 다. 표는 늘 group_by_session=true 로 부른다. 그러면 세션마다 가장 최근 요청 하나를 낸다(세션 id 가 없는 요청은 혼자 한 세션)
 func (h *Handlers) spendLogsUI(w http.ResponseWriter, r *http.Request) {
 	ctx, q, p := r.Context(), r.URL.Query(), principal(r.Context())
 	lq, sortBy, ok := logQueryFromRequest(w, r)
@@ -67,6 +67,7 @@ func (h *Handlers) spendLogsUI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	grouped := q.Get("group_by_session") == "true" && lq.RequestID == nil && lq.Search == nil && sortBy == "startTime"
+	lq.GroupBySession = grouped
 	if cursor, err := strconv.Atoi(q.Get("session_cursor")); grouped && err == nil && cursor >= 0 {
 		lq.Offset = cursor // 우리 커서는 다음 쪽의 시작 위치다(대시보드는 받은 값을 그대로 돌려보내기만 한다)
 	}
@@ -183,10 +184,13 @@ func logWindow(w http.ResponseWriter, q url.Values) (time.Time, time.Time, bool)
 
 // applyLogFilters 는 다른 모듈 값이 필요한 필터를 바꿔 넣는다. 맞는 행이 있을 수 없으면 impossible 이다
 func (h *Handlers) applyLogFilters(ctx context.Context, q url.Values, lq *limits.LogQuery) (bool, error) {
-	for _, k := range []string{"end_user", "session_id", "used_client_oauth_token", "error_message"} {
+	for _, k := range []string{"end_user", "used_client_oauth_token", "error_message"} {
 		if q.Get(k) != "" {
 			return true, nil
 		}
+	}
+	if v := q.Get("session_id"); v != "" {
+		lq.SessionLike = &v
 	}
 	if q.Get("cache_hit_filter") == "hit" || slices.Contains([]string{"agent", "mcp", "batch"}, q.Get("span_type")) {
 		return true, nil
@@ -269,12 +273,34 @@ func (h *Handlers) logRows(ctx context.Context, logs []limits.LogRow, withList b
 	}
 	out := make([]row, 0, len(logs))
 	for _, l := range logs {
-		out = append(out, logRow(l, deployments, keys, aliases, withList))
+		out = append(out, logRow(l, deployments, keys, aliases))
+	}
+	if !withList {
+		return out, nil
+	}
+	counts, err := h.usage.SessionCounts(ctx, logs)
+	if err != nil {
+		return nil, err
+	}
+	for i, l := range logs {
+		out[i]["litellm_call_id"], out[i]["request_duration_ms"], out[i]["session_total_count"] = l.RequestID, l.LatencyMS, sessionCount(l, counts)
 	}
 	return out, nil
 }
 
-func logRow(l limits.LogRow, deployments map[string]inference.Deployment, keys map[string]row, aliases map[string]*string, withList bool) row {
+// sessionCount 는 그 요청이 속한 세션(세션 id, 키)의 요청 수다. 세션 id 가 없으면 혼자 한 세션이라 1 이다
+func sessionCount(l limits.LogRow, counts map[limits.SessionKey]int) int {
+	if l.SessionID == nil {
+		return 1
+	}
+	key := limits.SessionKey{SessionID: *l.SessionID}
+	if l.KeyToken != nil {
+		key.KeyToken = *l.KeyToken
+	}
+	return max(counts[key], 1)
+}
+
+func logRow(l limits.LogRow, deployments map[string]inference.Deployment, keys map[string]row, aliases map[string]*string) row {
 	status := "success"
 	if l.Status != "success" {
 		status = "failure" // 취소(클라이언트 끊김)도 실패로 센다
@@ -310,11 +336,8 @@ func logRow(l limits.LogRow, deployments map[string]inference.Deployment, keys m
 		"startTime": start, "endTime": start.Add(time.Duration(l.LatencyMS) * time.Millisecond), "completionStartTime": firstToken,
 		"model": model, "model_id": l.DeploymentID, "model_group": l.Model, "custom_llm_provider": provider, "api_base": apiBase,
 		"user": l.UserID, "metadata": metadata, "cache_hit": "", "cache_key": "", "request_tags": []string{}, "team_id": l.TeamID,
-		"organization_id": nil, "end_user": nil, "requester_ip_address": nil, "session_id": nil, "status": status,
+		"organization_id": nil, "end_user": nil, "requester_ip_address": nil, "session_id": l.SessionID, "status": status,
 		"mcp_namespaced_tool_name": nil, "agent_id": nil}
-	if withList {
-		r["litellm_call_id"], r["request_duration_ms"], r["session_total_count"] = l.RequestID, l.LatencyMS, 1
-	}
 	return r
 }
 
@@ -351,19 +374,38 @@ func (h *Handlers) spendLogDetail(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sessionLogs 는 세션의 요청들이다. 우리는 세션 id 를 기록하지 않아 늘 빈 목록이다(표가 세션 서랍을 열지 않는다)
+// sessionLogs 는 GET /spend/logs/session/ui 다: 세션 id 가 정확히 같은 요청들을 litellm 처럼 최근 것부터 준다(N 8장).
+// 볼 수 있는 범위는 로그 목록과 같다(관리자는 전부, 그 밖은 자기 것과 열람할 수 있는 팀 것)
 func (h *Handlers) sessionLogs(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
 	var errs validationError
 	page := queryInt(r, "page", 1, 1, 0, &errs)
 	pageSize := queryInt(r, "page_size", 50, 1, 100, &errs)
-	if r.URL.Query().Get("session_id") == "" {
+	session := r.URL.Query().Get("session_id")
+	if session == "" {
 		errs = append(errs, FieldError{Type: "missing", Loc: []any{"query", "session_id"}, Msg: "Field required"})
 	}
 	if len(errs) > 0 {
 		errs.write(w)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row{"data": []any{}, "total": 0, "page": page, "page_size": pageSize, "total_pages": 1})
+	scope, err := h.logScope(ctx, principal(ctx))
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	logs, total, _, err := h.usage.LogPage(ctx, limits.LogQuery{SessionID: &session, Scope: scope, SortBy: "created_at", Desc: true,
+		Offset: (page - 1) * pageSize, Limit: pageSize})
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	data, err := h.logRows(ctx, logs, false)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, row{"data": data, "total": total, "page": page, "page_size": pageSize, "total_pages": (total + pageSize - 1) / pageSize})
 }
 
 var spendLogFacetParams = []string{"filter[startTime][gte]", "filter[startTime][lte]", "q", "page", "page_size"}

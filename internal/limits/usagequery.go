@@ -98,6 +98,7 @@ type LogRow struct {
 	LatencyMS        int64
 	TTFTMS           *int64
 	HTTPStatus       int
+	SessionID        *string
 }
 
 // LogLimit 은 litellm /spend/logs 와 같은 상한이다. 이만큼이면 잘렸다고 알린다

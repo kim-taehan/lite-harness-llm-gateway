@@ -326,11 +326,11 @@ type CounterStore interface {
 | `api_key` | auth | `id`, `key_hash`(unique), `key_prefix`(표시용), `name`, `user_id`, `team_id`, `models`, `blocked`, `expires_at`, `previous_key_hash`, `previous_expires_at`, `last_used_at`, `created_at`, `deleted_at` |
 | `limit_policy` | limits | `scope`(`key`·`team`), `target_id`, `max_budget`, `spend`, `tpm_limit`, `rpm_limit`, `max_parallel`, `budget_duration`, `budget_reset_at`, `updated_at`, PK(scope, target_id) |
 | `model_deployment` | inference | `id`, `model_name`(클라이언트가 부르는 이름, 그룹), `provider`, `base_url`, `upstream_model`, `api_key_encrypted`, `weight`, `order`, `max_parallel`, `input_cost_per_token`, `output_cost_per_token`, `active`, `created_at`, `updated_at` |
-| `request_log` | limits | `request_id`, `created_at`, `key_id`, `user_id`, `team_id`, `model`, `deployment_id`, `prompt_tokens`, `completion_tokens`, `usage_source`(`provider`·`estimate`), `cost`, `status`(`success`·`error`·`cancelled`), `http_status`, `error_code`, `latency_ms`, `ttft_ms` |
+| `request_log` | limits | `request_id`, `created_at`, `key_id`, `user_id`, `team_id`, `model`, `deployment_id`, `prompt_tokens`, `completion_tokens`, `usage_source`(`provider`·`estimate`), `cost`, `status`(`success`·`error`·`cancelled`), `http_status`, `error_code`, `latency_ms`, `ttft_ms`, `session_id`(요청이 밝힌 대화 id, 없으면 NULL) |
 | `audit_log` | admin | `id`, `updated_at`, `changed_by`, `changed_by_api_key`, `action`, `table_name`, `object_id`, `before_value`, `updated_values`(jsonb, 비밀 값 제외). litellm LiteLLM_AuditLog 와 같은 모양이라 대시보드 감사 화면이 그대로 읽는다. 변조 방지로 `seq`·`prev_hash`·`row_hash`(마스터 키 파생 키의 HMAC 해시 체인, advisory lock 으로 한 줄씩 잇는다)를 더했고 `GET /audit/verify` 가 확인한다 |
 
 - 다른 모듈의 id 를 가리키는 컬럼(`request_log.key_id`, `limit_policy.target_id` 등)에는 외래 키를 걸지 않는다. 모듈 경계를 넘는 제약이고, 삭제는 soft delete 라 고아 행이 생기지 않는다. 같은 모듈 안(`api_key.team_id → team`)에는 건다
-- `request_log` 인덱스: (`created_at`), (`key_id`, `created_at`), (`team_id`, `created_at`), (`user_id`, `created_at`). 파티셔닝은 보관 기간 삭제가 느려지면 월 단위로 추가한다
+- `request_log` 인덱스: (`created_at`), (`key_id`, `created_at`), (`team_id`, `created_at`), (`user_id`, `created_at`), (`session_id`, `created_at`)(세션 id 가 있는 행만). 파티셔닝은 보관 기간 삭제가 느려지면 월 단위로 추가한다
 - 세션 저장 테이블은 두지 않는다. 세션은 litellm 과 같이 서명된 `token` 쿠키(JWT)라 서버 상태가 없고, 여러 대여도 sticky session 이 필요 없다
 
 spend 는 `numeric` 으로 저장한다(litellm 은 Float). 스키마 변경은 마이그레이션 파일(`<4자리 번호>_<이름>.sql`)로만 하고, 적용된 파일은 고치지 않는다. 마이그레이션은 스키마만 바꾼다(행을 다시 쓰는 UPDATE·DELETE 금지).
@@ -378,7 +378,8 @@ spend 는 `numeric` 으로 저장한다(litellm 은 Float). 스키마 변경은 
   - 로그의 키 별명·팀 이름은 요청 시점 값이 아니라 지금 값이다
   - 사용자 없는 키(서비스 계정)로 비관리자가 로그를 보면 litellm 은 전부 보여 주지만 우리는 아무것도 보여 주지 않는다
   - 클라이언트가 끊은 요청(취소)도 실패로 센다
-  - 세션·태그·캐시·최종 사용자는 기록하지 않으므로 빈 값으로 내고, 그 값으로 거르면 빈 결과다. 본문은 저장을 켠 뒤의 요청만 로그 상세에 있다(`docs/security/request-body-logging.md`)
+  - 태그·캐시·최종 사용자는 기록하지 않으므로 빈 값으로 내고, 그 값으로 거르면 빈 결과다.
+  - 세션 id 는 litellm 과 같은 곳(`x-litellm-trace-id`·`x-litellm-session-id`·`x-*-session-id` 헤더, Anthropic `metadata.user_id`, 본문 `litellm_session_id`·`litellm_trace_id`·`metadata.session_id`·`metadata.trace_id`)에서 꺼낸다. 다른 점: 세션이 없으면 litellm 은 요청마다 새 uuid 를 넣지만 우리는 NULL 로 둔다(묶음 결과는 같다). `x-*-session-id` 가 여럿이면 litellm 은 헤더 순서로 고르지만 우리는 이름순으로 고르고 `*-parent-session-id` 는 뺀다. 200자를 넘는 값은 세션이 없는 것으로 본다. 본문은 저장을 켠 뒤의 요청만 로그 상세에 있다(`docs/security/request-body-logging.md`)
 - 비밀번호 정책(12자 이상, 대문자·소문자·숫자·특수 문자)은 litellm 과 같다. litellm 이 기본으로 켜는 유출 비밀번호 검사(haveibeenpwned 호출)는 폐쇄망이라 하지 않는다
 - 본인이 비밀번호를 바꾸면 그 사용자의 대시보드 세션이 지금 세션까지 모두 끊긴다(litellm 은 지금 세션은 남긴다). 세션을 DB 에 두지 않아 하나만 남길 수 없다
 - 관리자가 정한 비밀번호의 "다음 로그인 때 변경" 강제는 대시보드 세션에만 건다. 데스크탑 로그인은 막지 않는다

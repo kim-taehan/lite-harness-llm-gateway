@@ -85,7 +85,7 @@ function who(log) {
 
 function columns() {
   return [
-    { label: t('logs.time'), render: (log) => formatDateTime(log.startTime) },
+    { label: t('logs.time'), render: (log) => [formatDateTime(log.startTime), conversationBadge(log)] },
     { label: t('logs.user'), render: who },
     { label: t('logs.team'), render: (log) => log.metadata?.user_api_key_team_alias || '—' },
     { label: t('logs.model'), render: (log) => log.model_group || log.model },
@@ -93,6 +93,33 @@ function columns() {
     { label: t('logs.tokens'), class: 'num', render: (log) => formatNumber(log.total_tokens) },
     { label: t('logs.latency'), class: 'num', render: (log) => `${formatNumber(log.request_duration_ms)} ms` },
   ]
+}
+
+/** 같은 대화(세션)의 요청 수. 대화를 밝히지 않은 요청은 1 이다 */
+function conversationSize(log) {
+  return log.session_id ? log.session_total_count || 1 : 1
+}
+
+function conversationBadge(log) {
+  const n = conversationSize(log)
+  return n > 1 ? [' ', el('span', { class: 'badge' }, t('logs.conversation', { n: formatNumber(n) }))] : null
+}
+
+// 대화의 요청들을 시간순으로 보인다. API 는 최근 것부터 주므로(litellm 과 같다) 뒤집는다. 한 번에 최근 100건까지만 읽는다
+async function showConversation(log, box) {
+  box.replaceChildren(loading())
+  try {
+    const data = await get('/spend/logs/session/ui', { session_id: log.session_id, page_size: 100 })
+    const rows = [...(data?.data || [])].reverse()
+    box.replaceChildren(table({ rows, empty: t('logs.empty'), columns: [
+      { label: t('logs.time'), render: (r) => formatDateTime(r.startTime) },
+      { label: t('logs.model'), render: (r) => r.model_group || r.model },
+      { label: t('logs.tokens'), class: 'num', render: (r) => formatNumber(r.total_tokens) },
+      { label: t('common.status'), render: statusBadge },
+    ] }))
+  } catch (error) {
+    box.replaceChildren(loadFailed(error, () => showConversation(log, box)))
+  }
 }
 
 function showDetail(log) {
@@ -110,9 +137,14 @@ function showDetail(log) {
     [t('logs.latency'), `${formatNumber(log.request_duration_ms)} ms`],
     [t('logs.firstToken'), firstToken != null && firstToken >= 0 ? `${formatNumber(firstToken)} ms` : '—'],
   ]
+  const conversation = el('div', { class: 'mt' })
+  if (conversationSize(log) > 1) {
+    rows.push([t('logs.conversationLabel'), el('button', { class: 'btn small', type: 'button', onclick: () => showConversation(log, conversation) },
+      t('logs.showConversation', { n: formatNumber(conversationSize(log)) }))])
+  }
   modal({
     title: t('logs.detail'), wide: true,
-    body: el('table', { class: 'kv' }, el('tbody', {}, rows.map(([label, value]) => el('tr', {}, el('th', {}, label), el('td', {}, value))))),
+    body: el('div', {}, el('table', { class: 'kv' }, el('tbody', {}, rows.map(([label, value]) => el('tr', {}, el('th', {}, label), el('td', {}, value))))), conversation),
     actions: [{ label: t('common.close') }],
   })
 }

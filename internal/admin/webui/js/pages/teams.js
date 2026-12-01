@@ -1,7 +1,7 @@
 // 팀: 목록 + 서랍(오늘 쓴 양·팀원·모델·가드레일·할 수 있는 일). 팀원 역할·한도·빼기·추가도 서랍에서 한다.
 // 일반 사용자는 자기 팀만 받는다(API 가 거른다). 바꾸는 버튼은 관리자에게만 보이고, 막는 일은 API 가 한다
 
-import { get, post } from '../api.js'
+import { get, post, getAllPages } from '../api.js'
 import { t, formatNumber } from '../i18n.js'
 import { el, field, modal, confirmDialog, table, searchBox, select, action, badge, listDrawer, drawerPanel, facts, toolbar, meter, stateLabel, quotaState, loading, loadFailed, toast, toastError } from '../ui.js'
 import { limitFields, limitSummary, modelPicker, modelSummary } from '../forms.js'
@@ -216,11 +216,14 @@ function parseEmails(text) {
 function addManyMembers(team, refresh) {
   const text = el('textarea', { rows: '8', placeholder: 'kim@example.com\nlee@example.com' })
   const role = select([['user', t('teamRole.user')], ['admin', t('teamRole.admin')]], 'user')
+  const warning = el('p', { class: 'error-text', hidden: '' })
+  let warned = null
   modal({
     title: t('teams.addManyTitle', { team: team.team_alias || team.team_id }),
     body: el('div', {},
       field(t('teams.addManyEmails'), text, t('teams.addManyHint')),
-      field(t('teams.role'), role)),
+      field(t('teams.role'), role),
+      warning),
     actions: [
       { label: t('common.cancel') },
       {
@@ -234,6 +237,16 @@ function addManyMembers(team, refresh) {
           const invalid = emails.filter((e) => !/^[^@\s]+@[^@\s]+$/.test(e))
           const already = emails.filter((e) => !invalid.includes(e) && members.has(e.toLowerCase()))
           const fresh = emails.filter((e) => !invalid.includes(e) && !already.includes(e))
+          // 없는 이메일은 서버가 새 계정으로 만든다. 오타가 계정이 되지 않게 한 번 보여 주고, 같은 목록으로 다시 누를 때만 보낸다
+          const known = new Set((await getAllPages('/user/list', {}, { list: 'users', size: 'page_size' })).map((u) => (u.user_email || '').toLowerCase()))
+          const unknown = fresh.filter((e) => !known.has(e.toLowerCase()))
+          const unknownKey = unknown.join(',').toLowerCase()
+          if (unknown.length && warned !== unknownKey) {
+            warned = unknownKey
+            warning.replaceChildren(t('teams.addManyUnknown', { n: unknown.length, emails: unknown.join(', ') }))
+            warning.hidden = false
+            return false
+          }
           let results = []
           if (fresh.length) {
             const data = await post('/team/bulk_member_add', { team_id: team.team_id, members: fresh.map((e) => ({ user_email: e, role: role.value })) })

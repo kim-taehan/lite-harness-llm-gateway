@@ -2,6 +2,7 @@ package limits
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"time"
 
@@ -79,11 +80,18 @@ type LogQuery struct {
 	Failed        *bool
 	HTTPStatus    *int
 	Search        *string
+	SessionID     *string // 세션 서랍: 정확히 일치
+	SessionLike   *string // 로그 화면 session_id 필터: litellm 처럼 부분 일치
 	Scope         *LogScope
 	SortBy        string // created_at·cost·total_tokens·latency_ms·ttft_ms·ended_at
 	Desc          bool
-	Offset, Limit int
+	// GroupBySession 이면 세션마다 가장 최근 행 하나만 내고 개수도 세션 수로 센다(N 6.3)
+	GroupBySession bool
+	Offset, Limit  int
 }
+
+// sessionKey 는 세션 묶음의 키다. 세션 id 가 없는 요청은 혼자 한 세션이다(N 6.3). 같은 id 라도 키가 다르면 다른 세션이라 key_token 과 함께 묶는다
+const sessionKey = "COALESCE(NULLIF(session_id, ''), request_id)"
 
 // MaxLogTotal 은 litellm 처럼 개수를 이만큼에서 자른다(N 6.2)
 const MaxLogTotal = 10_000
@@ -94,13 +102,22 @@ var logSortColumns = map[string]string{
 }
 
 const logColumns = `request_id, created_at, key_token, user_id, team_id, model, deployment_id, prompt_tokens, completion_tokens,
-	cost::float8, status, latency_ms, ttft_ms, http_status`
+	cost::float8, status, latency_ms, ttft_ms, http_status, session_id`
 
 func scanLog(row pgx.CollectableRow) (LogRow, error) {
 	var r LogRow
 	err := row.Scan(&r.RequestID, &r.CreatedAt, &r.KeyToken, &r.UserID, &r.TeamID, &r.Model, &r.DeploymentID, &r.PromptTokens,
-		&r.CompletionTokens, &r.Cost, &r.Status, &r.LatencyMS, &r.TTFTMS, &r.HTTPStatus)
+		&r.CompletionTokens, &r.Cost, &r.Status, &r.LatencyMS, &r.TTFTMS, &r.HTTPStatus, &r.SessionID)
 	return r, err
+}
+
+// logSource 는 조건에 맞는 행을 읽을 FROM 절이다. 세션으로 묶으면 세션마다 가장 최근 행 하나가 대표다
+func logSource(lq LogQuery, w *core.ListQuery) string {
+	if !lq.GroupBySession {
+		return "request_log " + w.Clause()
+	}
+	return "(SELECT DISTINCT ON (" + sessionKey + ", key_token) * FROM request_log " + w.Clause() +
+		" ORDER BY " + sessionKey + ", key_token, created_at DESC, request_id DESC) latest"
 }
 
 // LogRows 는 조건에 맞는 요청 행을 정렬해 Offset 부터 Limit 개 읽는다
@@ -114,7 +131,7 @@ func (q *UsageQuery) LogRows(ctx context.Context, lq LogQuery) ([]LogRow, error)
 	if lq.Desc {
 		dir = "DESC"
 	}
-	rows, err := q.db.Q(ctx).Query(ctx, "SELECT "+logColumns+" FROM request_log "+w.Clause()+
+	rows, err := q.db.Q(ctx).Query(ctx, "SELECT "+logColumns+" FROM "+logSource(lq, w)+
 		" ORDER BY "+order+" "+dir+" NULLS LAST, request_id "+dir+w.LimitOffset(lq.Limit, lq.Offset), w.Args...)
 	if err != nil {
 		return nil, err
@@ -122,12 +139,45 @@ func (q *UsageQuery) LogRows(ctx context.Context, lq LogQuery) ([]LogRow, error)
 	return pgx.CollectRows(rows, scanLog)
 }
 
-// LogCount 는 조건에 맞는 행 수다. litellm 처럼 MaxLogTotal 에서 자른다
+// LogCount 는 조건에 맞는 행 수(세션으로 묶으면 세션 수)다. litellm 처럼 MaxLogTotal 에서 자른다
 func (q *UsageQuery) LogCount(ctx context.Context, lq LogQuery) (int, error) {
 	w := logWhere(lq)
+	selected := "1"
+	if lq.GroupBySession {
+		selected = "DISTINCT " + sessionKey + ", key_token"
+	}
 	var total int
-	err := q.db.Q(ctx).QueryRow(ctx, "SELECT count(*) FROM (SELECT 1 FROM request_log "+w.Clause()+" LIMIT "+strconv.Itoa(MaxLogTotal)+") t", w.Args...).Scan(&total)
+	err := q.db.Q(ctx).QueryRow(ctx, "SELECT count(*) FROM (SELECT "+selected+" FROM request_log "+w.Clause()+" LIMIT "+strconv.Itoa(MaxLogTotal)+") t", w.Args...).Scan(&total)
 	return total, err
+}
+
+// SessionKey 는 세션 하나다. 같은 세션 id 라도 키가 다르면 다른 세션이다(N 6.2). 키가 없는 요청은 KeyToken 이 빈 문자열이다
+type SessionKey struct{ SessionID, KeyToken string }
+
+// SessionCounts 는 행들이 속한 세션마다 요청 수다(기간과 상관없이 전부 센다). 세션 id 가 없는 행의 세션은 넣지 않는다(혼자 한 세션이라 1 이다)
+func (q *UsageQuery) SessionCounts(ctx context.Context, logs []LogRow) (map[SessionKey]int, error) {
+	counts := map[SessionKey]int{}
+	var ids []string
+	for _, l := range logs {
+		if l.SessionID != nil && *l.SessionID != "" && !slices.Contains(ids, *l.SessionID) {
+			ids = append(ids, *l.SessionID)
+		}
+	}
+	if len(ids) == 0 {
+		return counts, nil
+	}
+	rows, err := q.db.Q(ctx).Query(ctx, `SELECT session_id, coalesce(key_token, ''), count(*) FROM request_log
+		WHERE session_id = ANY($1) GROUP BY 1, 2`, ids)
+	if err != nil {
+		return nil, err
+	}
+	var key SessionKey
+	var n int
+	_, err = pgx.ForEachRow(rows, []any{&key.SessionID, &key.KeyToken, &n}, func() error {
+		counts[key] = n
+		return nil
+	})
+	return counts, err
 }
 
 // LogPage 는 한 쪽의 행과 전체 개수(MaxLogTotal 에서 자름), 다음 쪽이 있는지다
@@ -183,7 +233,13 @@ func logWhere(lq LogQuery) *core.ListQuery {
 		w.Where("http_status = ?", *lq.HTTPStatus)
 	}
 	if lq.Search != nil {
-		w.Where("?::text IN (request_id, key_token, team_id, user_id, deployment_id)", *lq.Search)
+		w.Where("?::text IN (request_id, key_token, team_id, user_id, deployment_id, session_id)", *lq.Search)
+	}
+	if lq.SessionID != nil {
+		w.Where("session_id = ?", *lq.SessionID)
+	}
+	if lq.SessionLike != nil {
+		w.Where("session_id LIKE ?", core.LikeContains(*lq.SessionLike))
 	}
 	if lq.Scope != nil {
 		w.Where("(user_id = ? OR team_id = ANY(?))", lq.Scope.UserID, lq.Scope.TeamIDs)

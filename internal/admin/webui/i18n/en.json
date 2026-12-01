@@ -185,6 +185,9 @@
   "logs.completionTokens": "Output tokens",
   "logs.requestId": "Request ID",
   "logs.detail": "Request details",
+  "logs.conversation": "{n} in conversation",
+  "logs.conversationLabel": "Conversation",
+  "logs.showConversation": "Show {n} requests in this conversation",
   "guardrails.create": "Create guardrail",
   "guardrails.edit": "Edit {name}",
   "guardrails.lead": "Block or mask personal data, secrets and banned words in prompts (or responses). Attach one to a team on the Teams page, or turn on default to apply it to every request.",
@@ -514,5 +517,6 @@
   "people.bulkTpdHint": "Leave empty to remove the limit.",
   "people.bulkNothing": "Pick at least one thing to change",
   "people.bulkDone": "Changed {n} people",
-  "people.bulkPartial": "{ok} changed, {failed} failed"
+  "people.bulkPartial": "{ok} changed, {failed} failed",
+  "teams.addManyUnknown": "{n} not registered yet: {emails}. Adding them creates new accounts with these emails. If there is no typo, press again."
 }

@@ -41,6 +41,7 @@ type exchange struct {
 	errorCode          string
 	permit             *limits.Permit
 	capture            *bodyCapture // 본문 저장을 켰을 때만 있다
+	sessionID          string
 }
 
 // upstreamUsage 는 두 모양을 함께 읽는다: Chat Completions·Embeddings(prompt/completion), Responses(input/output)
@@ -82,6 +83,7 @@ type relayRequest struct {
 	mockFallbacks    bool
 	// guardrails 는 이 요청에 적용된 가드레일이다. 스트림이 아닌 응답은 이 가운데 post_call 로 검사한다(스트림은 검사하지 않는다)
 	guardrails []*Guardrail
+	sessionID  string // 요청이 밝힌 대화 id(session.go). 없으면 빈 문자열
 }
 
 // relay 는 업스트림에 보내고 응답을 그대로 흘려 준다. 실패하면 응답을 쓰기 전까지 다른 배포·폴백 모델로 다시 보낸다(failover.go).
@@ -89,7 +91,8 @@ type relayRequest struct {
 func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayRequest) {
 	body, api, permit := req.body, req.api, req.permit
 	p, _ := auth.PrincipalFrom(r.Context())
-	x := &exchange{requestID: core.NewUUID(), started: h.now(), principal: p, model: req.requested, status: "success", httpStatus: 200, permit: permit}
+	x := &exchange{requestID: core.NewUUID(), started: h.now(), principal: p, model: req.requested, status: "success", httpStatus: 200, permit: permit,
+		sessionID: req.sessionID}
 	// litellm 과 같은 이름의 요청 ID 헤더(설계 11.3)
 	w.Header().Set("x-litellm-call-id", x.requestID)
 	for name, value := range permit.Headers() {
@@ -326,7 +329,7 @@ func (h *Handlers) record(r *http.Request, x *exchange) {
 	event := limits.UsageEvent{
 		RequestID: x.requestID, CreatedAt: x.started, KeyToken: x.principal.KeyToken, UserID: x.principal.UserID, TeamID: x.principal.TeamID, ProjectID: x.principal.ProjectID, OrganizationID: x.principal.OrganizationID,
 		Model: x.model, DeploymentID: x.deployment.ID, Provider: x.deployment.Provider, Status: x.status, HTTPStatus: x.httpStatus, ErrorCode: x.errorCode,
-		LatencyMS: int(h.now().Sub(x.started).Milliseconds()),
+		LatencyMS: int(h.now().Sub(x.started).Milliseconds()), SessionID: x.sessionID,
 	}
 	if x.permit != nil {
 		event.EndUserID, event.Tags = x.permit.EndUserID(), x.permit.Tags()

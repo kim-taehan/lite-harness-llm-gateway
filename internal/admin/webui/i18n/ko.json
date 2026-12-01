@@ -185,6 +185,9 @@
   "logs.completionTokens": "출력 토큰",
   "logs.requestId": "요청 ID",
   "logs.detail": "요청 자세히",
+  "logs.conversation": "대화 {n}건",
+  "logs.conversationLabel": "대화",
+  "logs.showConversation": "같은 대화 {n}건 보기",
   "guardrails.create": "가드레일 만들기",
   "guardrails.edit": "{name} 고치기",
   "guardrails.lead": "질문(또는 답)에 개인정보·비밀값·금지어가 있으면 막거나 가립니다. 팀 화면에서 팀에 걸거나, 기본 적용으로 모든 요청에 겁니다.",
@@ -514,5 +517,6 @@
   "people.bulkTpdHint": "비워 두면 한도가 없어집니다.",
   "people.bulkNothing": "바꿀 항목을 하나 이상 고르세요",
   "people.bulkDone": "{n}명을 바꿨습니다",
-  "people.bulkPartial": "{ok}명 바꿈, {failed}명 실패"
+  "people.bulkPartial": "{ok}명 바꿈, {failed}명 실패",
+  "teams.addManyUnknown": "아직 없는 사람 {n}명: {emails}. 이대로 넣으면 이 이메일로 새 계정이 만들어집니다. 오타가 없으면 한 번 더 누르세요."
 }

@@ -38,6 +38,7 @@ type UsageEvent struct {
 	ErrorCode        string
 	LatencyMS        int
 	TTFTMS           *int
+	SessionID        string       // 요청이 밝힌 대화 id. 없으면 빈 문자열이고 NULL 로 남는다
 	Body             *RequestBody // 본문 저장을 켰을 때만 있다(request_body 에 같은 배치로 쓴다)
 }
 
@@ -153,7 +154,7 @@ func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
 				source = "estimate"
 			}
 			rows[i] = []any{e.RequestID, e.CreatedAt, nullable(e.KeyToken), nullable(e.UserID), nullable(e.TeamID), e.Model, nullable(e.DeploymentID),
-				e.PromptTokens, e.CompletionTokens, source, e.Cost, e.Status, e.HTTPStatus, nullable(e.ErrorCode), e.LatencyMS, e.TTFTMS}
+				e.PromptTokens, e.CompletionTokens, source, e.Cost, e.Status, e.HTTPStatus, nullable(e.ErrorCode), e.LatencyMS, e.TTFTMS, nullable(e.SessionID)}
 			if e.Cost > 0 {
 				// 사용액은 한도를 본 대상과 같은 목록에 쌓는다(범위를 더하면 Subject.targets 한 곳만 고친다)
 				for _, t := range e.subject().targets() {
@@ -171,7 +172,7 @@ func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
 			return fmt.Errorf("트랜잭션 밖에서 불렸다")
 		}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"request_log"}, []string{"request_id", "created_at", "key_token", "user_id", "team_id", "model",
-			"deployment_id", "prompt_tokens", "completion_tokens", "usage_source", "cost", "status", "http_status", "error_code", "latency_ms", "ttft_ms"},
+			"deployment_id", "prompt_tokens", "completion_tokens", "usage_source", "cost", "status", "http_status", "error_code", "latency_ms", "ttft_ms", "session_id"},
 			pgx.CopyFromRows(rows)); err != nil {
 			return fmt.Errorf("request_log: %w", err)
 		}

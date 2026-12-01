@@ -60,7 +60,7 @@
    - 시각에 **`Z`/`+00:00`** 을 붙인다(없으면 현지 시각으로 해석된다).
 8. 실패 표시는 표가 `status` 를, 서랍이 `metadata.status` 를 본다. **둘 다** `"failure"` 로 넣는다. 키 열은 최상위 `api_key` 가 아니라 `metadata.user_api_key`·`user_api_key_alias`·`user_api_key_team_alias` 를 읽는다(§6.5).
 9. `/spend/logs/ui` 는 날짜 형식을 **`YYYY-MM-DD HH:MM:SS`(UTC) 하나만** 받는다. `total` 은 10,000 에서 자른다. 비관리자는 "내 행 OR 내가 관리하거나 `/spend/logs` 권한이 있는 팀의 행"을 본다(§6.4).
-10. 우리 표에 없는 것은 빈 값으로 낸다: endpoint, call_type, session, end_user, tags, cache, 본문, 오류 메시지. 이 값으로 거르는 필터는 빈 결과로 처리한다(§10).
+10. 우리 표에 없는 것은 빈 값으로 낸다: endpoint, call_type, end_user, tags, cache, 본문, 오류 메시지. 이 값으로 거르는 필터는 빈 결과로 처리한다(§10).
 
 ---
 
@@ -553,7 +553,7 @@
 | `metadata.error_information.error_message` | 없음 | 본문을 저장하지 않으므로 null 또는 `error_code` 다. `error_message` 필터는 아무 행도 맞지 않게 한다 |
 | `call_type` | 없음 | `"acompletion"` (채팅만 중계하는 동안). null 이어도 표는 `.includes` 비교만 하므로 예외가 없다(Cols:96-102, `components/logs/batchLogUtils.ts:19`). 다른 곳은 확인하지 않았다 |
 | `cache_hit` | 없음 | **문자열 `""`** (boolean 이면 예외, §6.5). `cache_key` 도 `""` |
-| `session_id` | 없음 | null. 그러면 `session_total_count=1` 이고, 세션 서랍과 `/spend/logs/session/ui` 는 불리지 않는다(RequestLogsPanel.tsx:167,256) |
+| `session_id`, `session_total_count` | 직접 | `request_log.session_id`(2026-12-01 추가, 없으면 null). `session_total_count` 는 (session_id, key_token) 의 요청 수이고 session_id 가 없으면 1 이다. 1 이면 세션 서랍과 `/spend/logs/session/ui` 는 불리지 않는다(RequestLogsPanel.tsx:167,256) |
 | `end_user`, `organization_id`, `requester_ip_address`, `agent_id`, `mcp_namespaced_tool_name` | 없음 | null |
 | `request_tags` | 없음 | `[]` |
 | `messages`, `response`, `proxy_server_request` (`/{request_id}`) | `request_body`(본문 저장을 켰을 때) | 저장한 본문. 없으면 `{"messages":{},"response":{},"proxy_server_request":{}}`(litellm 이 프롬프트를 저장하지 않을 때와 같은 모양, SME:3337-3351). 권한이 있고 행이 없으면 `null`. 저장 규칙은 `docs/security/request-body-logging.md` |
@@ -563,13 +563,13 @@
 - `user_id`, `team_id`, `api_key`, `model_id`, `model`(upstream 조인), `request_id`, `status_filter` 는 그대로 대응한다.
 - `key_alias` 는 alias 조인 후 LIKE 로 처리한다.
 - `error_code` 는 http_status 로 처리한다.
-- `search` 는 `request_id`, `key_token`, `team_id`, `user_id`, `deployment_id` 다섯 칸으로 찾는다. end_user·session 은 없다.
-- 맞는 행이 있을 수 없는 필터는 **빈 결과**로 처리한다(무시하면 결과가 너무 많이 나온다). 해당 필터: `end_user`, `session_id`, `cache_hit_filter=hit`, `span_type∈{agent,mcp,batch}`, `used_client_oauth_token`.
+- `search` 는 `request_id`, `key_token`, `team_id`, `user_id`, `deployment_id`, `session_id` 여섯 칸으로 찾는다. end_user 는 없다.
+- 맞는 행이 있을 수 없는 필터는 **빈 결과**로 처리한다(무시하면 결과가 너무 많이 나온다). 해당 필터: `end_user`, `cache_hit_filter=hit`, `span_type∈{agent,mcp,batch}`, `used_client_oauth_token`.
 - `cache_hit_filter=miss` 와 `span_type=llm` 은 모든 행이 맞는다.
 - 정렬 대응: `startTime`→`created_at`, `endTime`→`created_at+latency_ms`, `request_duration_ms`→`latency_ms`, `ttft_ms`→`ttft_ms NULLS LAST`, `spend`→`cost`, `total_tokens`→합, `model`→upstream.
 
 **세션 묶음** (§6.3)
-- session_id 가 없으면 모든 행이 혼자 한 세션이다. 그래서 `group_by_session=true` 응답은 평면 목록과 같은 행을 낸다. 키셋 순서는 `(created_at, request_id, key_token)` 이다.
+- 세션 키는 `COALESCE(NULLIF(session_id,''), request_id)` 와 `key_token` 이다. 세션마다 가장 최근 행 하나를 내고 `total` 은 세션 수다. session_id 가 없는 행은 혼자 한 세션이다. `session_id` 필터는 부분 일치(LIKE), `/spend/logs/session/ui` 는 정확히 일치·`created_at DESC` 다.
 - 대신 `has_more`(page_size+1 개를 읽어 판단)와 `next_session_cursor` 를 꼭 넣어야 한다. 커서는 대시보드가 그대로 돌려보내기만 하므로(§6.5) 모양을 litellm 과 맞출 필요는 없다. 다만 `<last_activity>|<api_key>|<session_key>` 를 그대로 쓰는 편이 단순하다.
 - `total` 은 10,000 에서 자른다.
 
