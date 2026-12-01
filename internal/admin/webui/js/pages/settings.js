@@ -6,7 +6,7 @@ import { el, field, table, action, select, loadFailed, confirmDialog, toast, toa
 import { modelPicker } from '../forms.js'
 
 export async function render(root) {
-  for (const section of [ipAllowlist, userDefaults, teamDefaults, providerBudgets, readOnly]) {
+  for (const section of [ipAllowlist, userDefaults, joinableTeams, teamDefaults, providerBudgets, readOnly]) {
     const card = el('div', { class: 'card' })
     root.append(card)
     try {
@@ -86,6 +86,19 @@ async function userDefaults(card) {
     el('div', { class: 'row' }, field(t('users.role'), role), field(t('limits.maxBudget'), budget), field(t('limits.period'), period)),
     models.node,
     saveButton(() => patch('/update/internal_user_settings', { user_role: role.value, max_budget: numberOrNull(budget), budget_duration: period.value || null, models: models.read() })))
+}
+
+/** 일반 사용자가 "내 화면"에서 스스로 들어갈 수 있는 팀(litellm available_teams). 들어가면 팀원(user)이 된다 */
+async function joinableTeams(card) {
+  const [settings, teams] = await Promise.all([get('/get/internal_user_settings'), get('/team/list')])
+  const open = settings?.values?.available_teams || []
+  const name = (team) => team.team_alias || team.team_id
+  const boxes = (teams || []).sort((a, b) => name(a).localeCompare(name(b)))
+    .map((team) => ({ id: team.team_id, label: name(team), input: el('input', { type: 'checkbox', checked: open.includes(team.team_id) }) }))
+  card.replaceChildren(el('h2', {}, t('teampick.settingsTitle')), el('p', { class: 'muted' }, t('teampick.settingsLead')),
+    boxes.length ? el('div', { class: 'checks' }, boxes.map((b) => el('label', { class: 'check' }, b.input, b.label)))
+      : el('p', { class: 'muted' }, t('teampick.settingsEmpty')),
+    saveButton(() => patch('/update/internal_user_settings', { available_teams: boxes.filter((b) => b.input.checked).map((b) => b.id) })))
 }
 
 /** 팀을 만들 때 비워 둔 칸에 들어가는 값 */

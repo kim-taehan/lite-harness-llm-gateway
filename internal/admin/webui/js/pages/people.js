@@ -5,6 +5,7 @@ import { get, post, getAllPages } from '../api.js'
 import { t, formatDate, formatNumber } from '../i18n.js'
 import { el, field, modal, confirmDialog, secretBox, table, searchBox, select, chipSelect, meter, quotaState, stateLabel, avatar, tabbedPage, loading, loadFailed, toast, toastError } from '../ui.js'
 import { limitFields } from '../forms.js'
+import { usageTrend } from '../trend.js'
 import * as teamsPage from './teams.js'
 import * as keysPage from './keys.js'
 import * as projectsPage from './projects.js'
@@ -129,17 +130,17 @@ async function peopleTab(root, params, s) {
 
   function drawer(u) {
     const use = data.usage[u.user_id] || { tokens: 0 }
-    const week = data.weekUsage[u.user_id] || {}
     const keys = data.keys.filter((k) => k.user_id === u.user_id)
     const act = (label, fn) => el('button', { class: 'btn', type: 'button', onclick: fn }, label)
+    const trend = usageTrend('user', u.user_id, u.user_email || u.user_id)
     return el('aside', { class: 'drawer' },
       el('div', { class: 'd-head' }, avatar(u.user_email || u.user_id, 'l'),
         el('div', {}, el('b', {}, u.user_email || u.user_id), el('span', {}, [t(`role.${u.user_role}`), ...(u.teams || []).map((id) => teamName(data, id)), t('people.since', { date: formatDate(u.created_at) })].join(' · '))),
         el('button', { class: 'btn ghost small', type: 'button', onclick: () => select(u.user_id) }, t('common.close'))),
       el('div', { class: 'd-sec' },
         el('h3', {}, t('people.today'), el('span', { class: 'muted' }, t('people.resets'))),
-        meter(use.tokens, u.tpd_limit ?? null, { size: 'big' }),
-        el('p', { class: 'muted week-line' }, t('people.weekLine', { n: formatNumber(week.tokens || 0), r: formatNumber(week.requests || 0) }))),
+        meter(use.tokens, u.tpd_limit ?? null, { size: 'big' })),
+      el('div', { class: 'd-sec' }, el('h3', {}, trend.title, trend.aside), trend.body),
       el('div', { class: 'd-sec' },
         el('h3', {}, t('people.teams'), s.isAdmin ? el('button', { class: 'btn ghost', type: 'button', onclick: () => joinTeam(u, data, reload) }, t('people.joinTeam')) : null),
         (u.teams || []).length ? teamChips(data, u.teams) : el('span', { class: 'muted' }, t('people.noTeam'))),

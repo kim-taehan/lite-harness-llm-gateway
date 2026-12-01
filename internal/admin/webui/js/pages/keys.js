@@ -2,8 +2,8 @@
 // 일반 사용자는 자기 키만 받는다(API 가 거른다)
 
 import { get, post, getAllPages } from '../api.js'
-import { t, formatDate } from '../i18n.js'
-import { el, field, modal, confirmDialog, secretBox, searchBox, select, listDrawer, drawerPanel, facts, toolbar, meter, stateLabel, quotaState, loading, loadFailed, toast, toastError } from '../ui.js'
+import { t, formatDate, formatNumber } from '../i18n.js'
+import { el, field, modal, confirmDialog, secretBox, searchBox, select, chipSelect, listDrawer, drawerPanel, facts, toolbar, meter, stateLabel, quotaState, loading, loadFailed, toast, toastError } from '../ui.js'
 import { limitFields, limitSummary, modelPicker, modelSummary } from '../forms.js'
 
 export async function render(root, params, s) {
@@ -17,11 +17,11 @@ export async function render(root, params, s) {
     query = q
     draw()
   }, t('keys.search'))
-  const ctx = { usage: () => usage, owners: () => owners, team: (k) => k.team_alias || teamNames[k.team_id] || k.team_id }
+  const ctx = { usage: () => usage, owner: (k) => ownerLabel(k, owners), team: (k) => k.team_alias || teamNames[k.team_id] || k.team_id }
   const view = listDrawer({ columns: columns(ctx), empty: t('keys.empty'), idOf: (k) => k.token, drawer: (k, close) => keyDrawer(k, s, ctx, reload, close) })
   root.append(toolbar(search, el('button', { class: 'btn primary', type: 'button', onclick: () => createKey(s, reload) }, t('keys.create'))), body)
 
-  const draw = () => view.set(keys.filter((k) => !query || [k.key_alias, k.key_name, ctx.team(k), owners[k.user_id]].some((v) => (v || '').toLowerCase().includes(query))))
+  const draw = () => view.set(keys.filter((k) => !query || [k.key_alias, k.key_name, ctx.team(k), ctx.owner(k)].some((v) => (v || '').toLowerCase().includes(query))))
   async function reload() {
     try {
       const [list, today, users, teams] = await Promise.all([
@@ -45,6 +45,16 @@ export async function render(root, params, s) {
   await reload()
 }
 
+/** 서비스 계정 키는 사람 없이 팀에만 붙는다. litellm 처럼 metadata.service_account_id 로 가른다 */
+function isServiceAccount(k) {
+  return !k.user_id && !!k.metadata?.service_account_id
+}
+
+function ownerLabel(k, owners) {
+  if (isServiceAccount(k)) return t('keysvc.serviceAccount')
+  return owners[k.user_id] || k.user_id || '—'
+}
+
 /** 키 상태: 차단·팀 차단·만료가 먼저, 그다음 오늘 한도 */
 function keyState(k, used) {
   if (k.blocked) return ['stop', t('status.blocked')]
@@ -58,7 +68,7 @@ function columns(ctx) {
   const used = (k) => ctx.usage()[k.token]?.tokens || 0
   return [
     { label: t('keys.alias'), render: (k) => el('div', {}, el('b', {}, k.key_alias || t('people.unnamedKey')), el('div', { class: 'mono muted' }, k.key_name || '')) },
-    { label: t('keys.owner'), render: (k) => ctx.owners()[k.user_id] || (k.user_id ? k.user_id : '—') },
+    { label: t('keys.owner'), render: (k) => ctx.owner(k) },
     { label: t('keys.team'), render: (k) => ctx.team(k) || '—' },
     { label: t('people.today'), render: (k) => meter(used(k), k.tpd_limit ?? null, { size: 'mini' }) },
     { label: t('common.status'), render: (k) => stateLabel(...keyState(k, used(k))) },
@@ -73,7 +83,7 @@ function keyDrawer(k, s, ctx, reload, close) {
       { title: t('people.today'), aside: el('span', { class: 'muted' }, t('people.resets')), body: meter(used, k.tpd_limit ?? null, { size: 'big' }) },
       {
         body: facts([
-          [t('keys.owner'), ctx.owners()[k.user_id] || k.user_id], [t('keys.team'), ctx.team(k)],
+          [t('keys.owner'), ctx.owner(k)], [t('keys.team'), ctx.team(k)],
           [t('keys.models'), modelSummary(k.models)], [t('keys.limits'), limitSummary(k)],
           [t('keys.expires'), k.expires ? formatDate(k.expires) : t('keys.never')], [t('keys.createdAt'), formatDate(k.created_at)],
         ]),
@@ -85,6 +95,7 @@ function keyDrawer(k, s, ctx, reload, close) {
         ? { label: t('keys.unblock'), onclick: () => run(() => post('/key/unblock', { key: k.token }), reload) }
         : { label: t('keys.block'), onclick: () => run(() => post('/key/block', { key: k.token }), reload) },
       { label: t('keys.regenerate'), onclick: () => regenerate(k, reload) },
+      { label: t('keysvc.resetSpend'), onclick: () => resetSpend(k, reload) },
     ],
     danger: { label: t('keys.delete'), onclick: () => remove(k, async () => {
       close()
@@ -132,9 +143,16 @@ export async function createKey(s, reload, k = null, owner = null) {
       : select([['', t('keys.never')], ...periods])
     const models = await modelPicker(k?.models || [])
     const limits = limitFields(k || {})
+    // 사람 키와 팀 키(서비스 계정)는 관리자가 키 화면에서 새로 만들 때만 고른다. 사람 서랍·내 화면에서는 늘 사람 키다
+    const kindHint = el('p', { class: 'muted small' }, t('keysvc.serviceHint'))
+    kindHint.hidden = true
+    const kind = s.isAdmin && !k && !owner
+      ? chipSelect([['person', t('keysvc.personKey')], ['service', t('keysvc.serviceKey')]], 'person', (v) => (kindHint.hidden = v !== 'service'))
+      : null
     modal({
       title: k ? t('keys.edit', { name: k.key_alias || k.key_name }) : t('keys.create'),
-      body: el('div', {}, field(t('keys.alias'), alias), el('div', { class: 'row' }, field(t('keys.team'), team), field(t('keys.expires'), expiry)), models.node, limits.nodes),
+      body: el('div', {}, kind ? field(t('keysvc.kind'), kind.node) : null, kind ? kindHint : null,
+        field(t('keys.alias'), alias), el('div', { class: 'row' }, field(t('keys.team'), team), field(t('keys.expires'), expiry)), models.node, limits.nodes),
       actions: [
         { label: t('common.cancel') },
         {
@@ -147,7 +165,14 @@ export async function createKey(s, reload, k = null, owner = null) {
               toast(t('common.saved'))
               return
             }
-            const created = await post('/key/generate', { ...values, duration: expiry.value || null, ...(owner ? { user_id: owner.userId } : {}) })
+            const service = kind?.value() === 'service'
+            if (service && !values.team_id) {
+              toast(t('keysvc.teamRequired'), 'error')
+              return false
+            }
+            const created = service
+              ? await post('/key/service-account/generate', { ...values, duration: expiry.value || null })
+              : await post('/key/generate', { ...values, duration: expiry.value || null, ...(owner ? { user_id: owner.userId } : {}) })
             await reload()
             showKey(t('keys.created'), created.key)
           },
@@ -165,6 +190,19 @@ async function regenerate(k, reload) {
     const result = await post('/key/regenerate', { key: k.token })
     await reload()
     showKey(t('keys.regenerated'), result.key)
+  } catch (error) {
+    toastError(error)
+  }
+}
+
+/** 누적 사용액(달러)만 0 으로 돌린다. 예산(max_budget) 계산이 다시 시작될 뿐, 하루 토큰 카운터·한도는 그대로다 */
+async function resetSpend(k, reload) {
+  const spend = formatNumber(k.spend, { maximumFractionDigits: 4 })
+  if (!(await confirmDialog(t('keysvc.resetSpendConfirm', { name: k.key_alias || k.key_name, spend }), { confirmLabel: t('keysvc.resetSpend') }))) return
+  try {
+    await post(`/key/${encodeURIComponent(k.token)}/reset_spend`, { reset_to: 0 })
+    await reload()
+    toast(t('keysvc.spendReset'))
   } catch (error) {
     toastError(error)
   }

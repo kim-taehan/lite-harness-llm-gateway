@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -32,9 +33,63 @@ func teamNotInDB(w http.ResponseWriter, teamID string) {
 	detailError(400, "Team id="+teamID+" does not exist in db").Write(w)
 }
 
-// availableTeams 는 스스로 가입할 수 있는 팀이다. litellm 은 config 파일의 available_teams 에서만 정하고 우리는 그 설정이 없어 늘 빈 목록이다
-func (h *Handlers) availableTeams(w http.ResponseWriter, _ *http.Request) {
-	core.WriteJSON(w, http.StatusOK, []any{})
+// availableTeams 는 호출자가 스스로 가입할 수 있는 팀이다(이미 속한 팀은 뺀다, litellm TE:5681).
+// litellm 은 available_teams 를 config 파일에서만 넣지만 우리는 config 파일이 없어 관리자가 "Default User Settings" 에 둔다
+func (h *Handlers) availableTeams(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	ids, err := h.availableTeamIDs(ctx)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	mine, err := h.teams.MembershipsOf(ctx, principal(ctx).UserID)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	for _, m := range mine {
+		ids = slices.DeleteFunc(ids, func(id string) bool { return id == m.TeamID })
+	}
+	teams, err := h.teams.FindAll(ctx, ids)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	rows, _, err := h.teamRows(ctx, teams)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, rows)
+}
+
+func (h *Handlers) availableTeamIDs(ctx context.Context) ([]string, error) {
+	stored, err := h.settings.Get(ctx, internalUserForm.name)
+	if err != nil {
+		return nil, err
+	}
+	list, _ := stored["available_teams"].([]any) // 저장값은 updateSettings 가 받은 JSON 그대로다
+	ids := []string{}
+	for _, v := range list {
+		if id, ok := v.(string); ok {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// isSelfJoin 은 일반 사용자가 가입 가능 팀에 본인만 role=user 로 넣는 요청인지다(litellm _is_available_team, TE:3013-3060)
+func (h *Handlers) isSelfJoin(ctx context.Context, teamID string, refs []auth.MemberRef) (bool, error) {
+	p := principal(ctx)
+	if p.UserID == "" || len(refs) != 1 {
+		return false, nil
+	}
+	ref := refs[0]
+	if ref.UserID == nil || *ref.UserID != p.UserID || ref.UserEmail != nil || ref.Role != auth.TeamRoleUser {
+		return false, nil
+	}
+	ids, err := h.availableTeamIDs(ctx)
+	return slices.Contains(ids, teamID), err
 }
 
 // teamMetadataSchema 는 팀 메타데이터 입력란 정의다. litellm 도 설정(team_metadata_schema)이 없으면 빈 목록이다

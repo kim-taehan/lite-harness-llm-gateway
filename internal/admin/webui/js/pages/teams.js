@@ -5,6 +5,7 @@ import { get, post } from '../api.js'
 import { t, formatNumber } from '../i18n.js'
 import { el, field, modal, confirmDialog, table, searchBox, select, action, badge, listDrawer, drawerPanel, facts, toolbar, meter, stateLabel, quotaState, loading, loadFailed, toast, toastError } from '../ui.js'
 import { limitFields, limitSummary, modelPicker, modelSummary } from '../forms.js'
+import { usageTrend } from '../trend.js'
 
 export async function render(root, params, s) {
   const body = el('div', {}, loading())
@@ -73,6 +74,7 @@ function teamDrawer(team, s, usage, tree, reload, close) {
     head: { title: team.team_alias || team.team_id, sub: t('teams.drawerSub', { n: people(team).length }) }, onClose: close,
     sections: [
       { title: t('people.today'), aside: el('span', { class: 'muted' }, t('people.resets')), body: meter(use.tokens, team.tpd_limit ?? null, { size: 'big' }) },
+      usageTrend('team', team.team_id, team.team_alias || team.team_id),
       { body: facts([
         [t('nav.organizations'), team.organization_id ? el('a', { href: '#/people?tab=organizations' }, tree.orgs[team.organization_id] || team.organization_id) : null],
         [t('nav.projects'), projectLinks(tree.projects.filter((p) => p.team_id === team.team_id))],

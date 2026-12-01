@@ -373,4 +373,16 @@ pre.json { background: var(--well); border-radius: var(--r-s); padding: 12px; ov
 .toast { background: var(--ink); color: var(--on-ink); padding: 12px 16px; border-radius: var(--r-m); box-shadow: var(--float); max-width: 420px; word-break: break-word; font-weight: 500; animation: modal-in .2s var(--ease); }
 .toast.error { background: var(--led-stop); color: #fff; }
 .week-used { color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.week-line { margin: 10px 0 0; font-size: 13px; }
+/* 사용 추이(사람·팀 서랍). 막대는 오늘 화면의 .hours/.hours-axis 를 그대로 쓰고 높이만 줄인다 */
+.trend { display: flex; flex-direction: column; gap: 14px; }
+.trend-total { margin: 0; font-size: 13px; }
+.trend .trend-bars { height: 64px; gap: 2px; }
+.trend-models h4 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--ink-3); }
+.trend-models { display: flex; flex-direction: column; gap: 8px; }
+.trend-model { display: grid; grid-template-columns: 110px 1fr; gap: 12px; align-items: center; }
+.trend-model .name { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.trend-foot { display: flex; justify-content: flex-end; }
+/* 내 화면: 가입 가능 팀. 타일 아래에 올 때 간격, 소속 팀이 없을 때는 첫 할 일이라 신호색 테두리 */
+.solo .teampick { margin-top: 16px; }
+.solo .teampick.first { margin-top: 0; box-shadow: var(--lift), inset 0 0 0 2px var(--signal); }
+.teampick .keyline .muted { font-size: 12px; margin-top: 2px; }

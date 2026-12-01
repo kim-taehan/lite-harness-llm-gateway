@@ -282,8 +282,13 @@ func (h *Handlers) addMember(w http.ResponseWriter, r *http.Request) {
 		errs.write(w)
 		return
 	}
+	selfJoin, err := h.isSelfJoin(r.Context(), *req.TeamID, refs)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
 	onTeamMissing := func() { teamMissing(w, *req.TeamID) }
-	if !h.authorizeTeamMemberWrite(w, r, "/team/member_add", *req.TeamID, onTeamMissing) || !h.mayAddMembers(w, r, refs) {
+	if !selfJoin && (!h.authorizeTeamMemberWrite(w, r, "/team/member_add", *req.TeamID, onTeamMissing) || !h.mayAddMembers(w, r, refs)) {
 		return
 	}
 	team, added, err := h.teams.AddMembers(r.Context(), *req.TeamID, refs, single)

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -66,5 +67,58 @@ func TestTeamScreens_MemberPermissionsGateTeamKeys(t *testing.T) {
 	if rows[0].(map[string]any)["success"] != true || second["success"] != true || second["max_budget"] != 5.0 || second["max_budget_source"] != "member" ||
 		rows[2].(map[string]any)["success"] != false {
 		t.Errorf("bulk_update = %v", bulk)
+	}
+}
+
+// 관리자가 가입 가능 팀으로 연 팀에만 일반 사용자가 본인을 role=user 로 넣을 수 있다(litellm _is_available_team)
+func TestTeamScreens_SelfJoinOnlyAvailableTeams(t *testing.T) {
+	api := newAPI(t)
+	b := browser{t: t, h: api.h}
+	api.ok("POST", "/user/new", map[string]any{"user_id": "lee", "user_role": "internal_user"})
+	api.ok("POST", "/user/new", map[string]any{"user_id": "choi", "user_role": "internal_user"})
+	api.ok("POST", "/team/new", map[string]any{"team_id": "open", "team_alias": "열린 팀"})
+	api.ok("POST", "/team/new", map[string]any{"team_id": "closed", "team_alias": "닫힌 팀"})
+	lee := map[string]string{"Authorization": "Bearer " + api.ok("POST", "/key/generate", map[string]any{"user_id": "lee"})["key"].(string)}
+	join := func(team, member string) int {
+		return b.doJSON("POST", "/team/member_add", `{"team_id":"`+team+`","member":`+member+`}`, lee).Code
+	}
+	available := func() []any {
+		var list []any
+		if err := json.Unmarshal(b.do("GET", "/team/available", nil, lee).Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+
+	if list := available(); list == nil || len(list) != 0 {
+		t.Errorf("설정 전 가입 가능 팀 = %v", list)
+	}
+	if code := join("open", `{"user_id":"lee"}`); code != 403 {
+		t.Errorf("설정 전 셀프 가입: %d", code)
+	}
+
+	api.ok("PATCH", "/update/internal_user_settings", map[string]any{"available_teams": []string{"open"}})
+	list := available()
+	if len(list) != 1 || list[0].(map[string]any)["team_alias"] != "열린 팀" {
+		t.Fatalf("가입 가능 팀 = %v", list)
+	}
+	for _, c := range []struct{ name, team, member string }{
+		{"열지 않은 팀", "closed", `{"user_id":"lee"}`},
+		{"남을 넣기", "open", `{"user_id":"choi"}`},
+		{"admin 으로 넣기", "open", `{"user_id":"lee","role":"admin"}`},
+		{"여러 명", "open", `[{"user_id":"lee"},{"user_id":"choi"}]`},
+	} {
+		if code := join(c.team, c.member); code != 403 {
+			t.Errorf("%s: %d", c.name, code)
+		}
+	}
+	if code := join("open", `{"user_id":"lee","role":"user"}`); code != 200 {
+		t.Fatalf("셀프 가입: %d", code)
+	}
+	if me := jsonOf(t, b.do("GET", "/team/open/members/me", nil, lee)); me["role"] != "user" {
+		t.Errorf("가입 뒤 members/me = %v", me)
+	}
+	if list := available(); len(list) != 0 {
+		t.Errorf("이미 속한 팀은 목록에서 빠져야 한다: %v", list)
 	}
 }
