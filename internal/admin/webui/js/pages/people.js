@@ -29,16 +29,18 @@ export function render(root, params, s) {
 
 /** 화면이 쓰는 자료를 한 번에 읽는다. 오늘 쓴 양은 사람·키별로 찾게 바꿔 둔다 */
 async function loadAll() {
-  const [users, teams, today, keys] = await Promise.all([
+  const [users, teams, today, week, keys] = await Promise.all([
     getAllPages('/user/list', {}, { list: 'users', size: 'page_size' }),
     get('/team/list'),
     get('/gateway/today'),
+    get('/gateway/today', { days: 7 }),
     getAllPages('/key/list', { return_full_object: 'true', include_team_keys: 'true' }, { list: 'keys' }),
   ])
   return {
     users: users.filter((u) => !SYSTEM_USERS.includes(u.user_id)),
     teams: teams || [],
     usage: Object.fromEntries((today.users || []).map((u) => [u.user_id, u])),
+    weekUsage: Object.fromEntries((week.users || []).map((u) => [u.user_id, u])),
     keyUsage: Object.fromEntries((today.keys || []).map((k) => [k.token, k])),
     keys,
   }
@@ -104,6 +106,7 @@ async function peopleTab(root, params, s) {
         { label: t('people.person'), render: (u) => el('div', { class: 'person' }, avatar(u.user_email || u.user_id, 's'), el('div', {}, el('b', {}, u.user_email || u.user_id), el('span', { class: u.user_role === 'proxy_admin' ? 'admin' : '' }, t(`role.${u.user_role}`)))) },
         { label: t('people.teams'), render: (u) => teamChips(data, u.teams || []) },
         { label: t('people.today'), render: (u) => meter(data.usage[u.user_id]?.tokens || 0, u.tpd_limit ?? null, { size: 'mini' }) },
+        { label: t('people.week'), render: (u) => el('span', { class: 'week-used' }, t('people.tokensN', { n: formatNumber(data.weekUsage[u.user_id]?.tokens || 0) })) },
         { label: t('common.status'), render: (u) => stateLabel(...personState(u, data.usage[u.user_id])) },
       ],
     })
@@ -126,6 +129,7 @@ async function peopleTab(root, params, s) {
 
   function drawer(u) {
     const use = data.usage[u.user_id] || { tokens: 0 }
+    const week = data.weekUsage[u.user_id] || {}
     const keys = data.keys.filter((k) => k.user_id === u.user_id)
     const act = (label, fn) => el('button', { class: 'btn', type: 'button', onclick: fn }, label)
     return el('aside', { class: 'drawer' },
@@ -134,7 +138,8 @@ async function peopleTab(root, params, s) {
         el('button', { class: 'btn ghost small', type: 'button', onclick: () => select(u.user_id) }, t('common.close'))),
       el('div', { class: 'd-sec' },
         el('h3', {}, t('people.today'), el('span', { class: 'muted' }, t('people.resets'))),
-        meter(use.tokens, u.tpd_limit ?? null, { size: 'big' })),
+        meter(use.tokens, u.tpd_limit ?? null, { size: 'big' }),
+        el('p', { class: 'muted week-line' }, t('people.weekLine', { n: formatNumber(week.tokens || 0), r: formatNumber(week.requests || 0) }))),
       el('div', { class: 'd-sec' },
         el('h3', {}, t('people.teams'), s.isAdmin ? el('button', { class: 'btn ghost', type: 'button', onclick: () => joinTeam(u, data, reload) }, t('people.joinTeam')) : null),
         (u.teams || []).length ? teamChips(data, u.teams) : el('span', { class: 'muted' }, t('people.noTeam'))),

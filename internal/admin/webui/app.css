@@ -372,3 +372,5 @@ pre.json { background: var(--well); border-radius: var(--r-s); padding: 12px; ov
 #toasts { position: fixed; right: 20px; bottom: 20px; display: flex; flex-direction: column; gap: 8px; z-index: 30; }
 .toast { background: var(--ink); color: var(--on-ink); padding: 12px 16px; border-radius: var(--r-m); box-shadow: var(--float); max-width: 420px; word-break: break-word; font-weight: 500; animation: modal-in .2s var(--ease); }
 .toast.error { background: var(--led-stop); color: #fff; }
+.week-used { color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.week-line { margin: 10px 0 0; font-size: 13px; }
