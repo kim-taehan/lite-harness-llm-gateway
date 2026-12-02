@@ -196,7 +196,9 @@ async function peopleTab(root, params, s) {
           act(t('people.editLimits'), () => editUser(u, reload)),
           act(t('people.inviteAgain'), () => showInvite(u.user_id, u.user_email)),
           act(t('people.resetPassword'), () => resetPassword(u)),
-          act(t('people.newKey'), () => createKey(s, reload, null, { userId: u.user_id, teamId: (u.teams || [])[0] }))),
+          act(t('people.newKey'), () => createKey(s, reload, null, { userId: u.user_id, teamId: (u.teams || [])[0] })),
+          // 이미 SSO 에 묶인 계정은 다른 SSO 계정을 받을 수 없다(API 가 409)
+          u.sso_user_id ? null : act(t('people.mergeSSO'), () => mergeSSO(u, data, reload))),
         el('button', { class: 'danger-link', type: 'button', onclick: () => removeUser(u, async () => {
           selected = null
           await reload()
@@ -297,6 +299,30 @@ function joinTeam(u, data, reload) {
       label: t('people.joinTeam'), kind: 'primary', submit: true, onclick: async () => {
         await post('/team/member_add', { team_id: team.value, member: { user_id: u.user_id, role: role.value } })
         await reload()
+      },
+    }],
+  })
+}
+
+/** SSO 로 따로 생긴 계정(회사 IdP 가 이메일을 주지 않아 사번으로 생긴다)을 이 계정에 합친다. 고른 계정은 지워진다 */
+function mergeSSO(u, data, reload) {
+  // 이메일 없이 SSO 로 생긴 사번 계정만. 이메일로 묶인 정상 계정을 골라 지우는 실수를 막는다
+  const candidates = data.users.filter((x) => x.sso_user_id && !x.user_email && x.user_id !== u.user_id)
+  if (!candidates.length) return toast(t('people.mergeSSONone'))
+  const source = select(candidates.map((x) => [x.user_id, x.user_alias ? `${x.user_alias} (${x.user_id})` : x.user_id]))
+  const warning = el('p', { class: 'error-text' })
+  const target = u.user_email || u.user_id
+  const showWarning = () => (warning.textContent = t('people.mergeSSOWarn', { source: source.value, target }))
+  source.addEventListener('change', showWarning)
+  showWarning()
+  modal({
+    title: t('people.mergeSSOTitle', { email: target }),
+    body: el('div', {}, el('p', { class: 'muted' }, t('people.mergeSSOLead')), field(t('people.mergeSSOSource'), source), warning),
+    actions: [{ label: t('common.cancel') }, {
+      label: t('people.mergeSSO'), kind: 'danger solid', submit: true, onclick: async () => {
+        await post('/gateway/user/merge_sso', { target_user_id: u.user_id, source_user_id: source.value })
+        await reload()
+        toast(t('people.mergeSSODone'))
       },
     }],
   })

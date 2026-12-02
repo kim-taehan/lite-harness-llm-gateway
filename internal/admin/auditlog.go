@@ -176,6 +176,11 @@ func bulkUserTargets(_ *http.Request, req, _ map[string]any) []string {
 	return ids
 }
 
+// mergeSSOTargets 는 SSO 계정 합치기의 두 사용자다. 받는 쪽은 바뀌고 주는 쪽은 지워지므로 둘 다 남긴다
+func mergeSSOTargets(_ *http.Request, req, _ map[string]any) []string {
+	return append(auditStrings(req["target_user_id"]), auditStrings(req["source_user_id"])...)
+}
+
 // idsFrom 은 요청 다음 응답에서 첫 번째로 값이 있는 필드(문자열 또는 문자열 목록)의 id 들이다
 func idsFrom(fields ...string) auditTargets {
 	return func(_ *http.Request, req, resp map[string]any) []string {

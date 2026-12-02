@@ -292,6 +292,58 @@ func (h *Handlers) deleteUsers(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// mergeSSOUser 는 SSO 로 따로 생긴 계정(source)을 기존 계정(target)에 합친다(litellm 에 없다).
+// 회사 IdP 가 이메일을 주지 않아 SSO 로그인이 기존 계정을 찾지 못할 때 관리자가 잇는다. source 는 /user/delete 처럼 지운다
+func (h *Handlers) mergeSSOUser(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TargetUserID string `json:"target_user_id"`
+		SourceUserID string `json:"source_user_id"`
+	}
+	raw, ok := requestBody(w, r, &req)
+	if !ok {
+		return
+	}
+	var errs validationError
+	if req.TargetUserID == "" {
+		errs = append(errs, missing(raw, "target_user_id"))
+	}
+	if req.SourceUserID == "" {
+		errs = append(errs, missing(raw, "source_user_id"))
+	}
+	if len(errs) > 0 {
+		errs.write(w)
+		return
+	}
+	err := h.db.InTx(r.Context(), func(ctx context.Context) error {
+		memberTargets, err := h.memberTargetsOfUsers(ctx, []string{req.SourceUserID})
+		if err != nil {
+			return err
+		}
+		if err := h.users.MergeSSO(ctx, req.TargetUserID, req.SourceUserID); err != nil {
+			return err
+		}
+		if err := h.limits.Delete(ctx, limits.ScopeTeamMember, memberTargets); err != nil {
+			return err
+		}
+		return h.limits.Delete(ctx, limits.ScopeUser, []string{req.SourceUserID})
+	})
+	var notFound *auth.NotFoundError
+	switch {
+	case err == nil:
+		core.WriteJSON(w, http.StatusOK, row{"user_id": req.TargetUserID, "deleted_user_id": req.SourceUserID})
+	case errors.As(err, &notFound):
+		detailError(404, "User not found, passed user_id="+notFound.ID).Write(w)
+	case errors.Is(err, auth.ErrMergeSameUser):
+		detailError(400, "target_user_id and source_user_id must be different users.").Write(w)
+	case errors.Is(err, auth.ErrSourceNotSSO):
+		detailError(400, "User "+req.SourceUserID+" has no SSO identity to move.").Write(w)
+	case errors.Is(err, auth.ErrTargetSSOLinked):
+		detailError(409, "User "+req.TargetUserID+" is already linked to a different SSO identity.").Write(w)
+	default:
+		h.internalError(w, r, err)
+	}
+}
+
 // memberTargetsOfUsers 는 사용자들이 속한 모든 팀의 팀원 한도 대상 id 다
 func (h *Handlers) memberTargetsOfUsers(ctx context.Context, userIDs []string) ([]string, error) {
 	var targets []string

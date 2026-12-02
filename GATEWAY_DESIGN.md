@@ -387,6 +387,7 @@ spend 는 `numeric` 으로 저장한다(litellm 은 Float). 스키마 변경은 
 - 팀·사용자 라우트 권한(H 1장 표)은 핸들러가 판정한다. 팀 admin 의 `/team/update` 는 litellm 처럼 설정 `team_admin_editable_team_fields` 가 열어 준 필드만 되고(기본은 비어 있어 못 바꾼다), 우리는 `tpm_limit`·`rpm_limit`·`max_budget`(올리려면 `raise_max_budget`)·`soft_budget`·`metadata` 만 열 수 있다
 - 비관리자의 `/user/info`(v1)를 `user_id` 없이 부르면 litellm 은 모든 팀을 보여 주지만 우리는 본인 정보만 준다
 - SSO 로 들어온 사용자를 이메일로 기존 계정에 묶을 때 litellm 은 아무것도 보지 않지만 우리는 다음을 막는다. 이미 다른 SSO 주체(`sub`)에 묶인 계정은 거부한다. 아직 SSO 에 묶이지 않은 계정(관리자가 만든 계정)은 IdP 가 `email_verified=false` 라고 한 이메일로는 묶지 않는다. 새 사용자는 이메일 확인 여부와 상관없이 만든다(관리자가 만든 Keycloak 계정은 확인 표시가 없는 경우가 많다)
+- SSO 로그인은 litellm(user_id·이메일로 찾는다)과 달리 먼저 SSO 주체(`sub`, `sso_user_id`)로 계정을 찾는다. 회사 IdP(pims)가 이메일을 주지 않아 사번 계정이 따로 생기므로, 관리자가 `POST /gateway/user/merge_sso`(litellm 에 없음, 관리 화면 사람 서랍의 "SSO 계정 합치기")로 그 계정의 `sub` 를 기존 계정에 옮기고 사번 계정은 `/user/delete` 처럼 지운다(키 삭제, 사용 기록은 사번 user_id 로 남음). 이후 로그인은 기존 계정으로 들어온다
 - SSO 코드 교환이 IdP 에서 거절되면 그 이유(litellm 문구)를 보여 주고, 연결 실패 같은 그 밖의 오류는 내부 주소가 섞여 있어 감추고 로그에만 남긴다
 - 로그인 시도 제한은 같은 아이디·IP 조합(10회)과 같은 IP 총량(50회)을 각각 15분 창으로 센다. 비밀번호를 확인하는 모든 길(데스크탑 로그인, 대시보드 로그인, 비밀번호 변경)이 같은 문(`passwordGate`)을 지난다. PBKDF2 계산은 동시에 CPU 코어 절반(최소 2개)까지만 돌린다
 - 비밀번호를 바꾸거나 관리자가 정해도 데스크탑 로그인 키는 끊지 않는다(사용자 결정). 데스크탑 키는 대시보드 로그아웃·비밀번호 변경과 상관없이 7일 유효하고, 사용자 차단·팀 제외는 요청마다 바로 반영된다

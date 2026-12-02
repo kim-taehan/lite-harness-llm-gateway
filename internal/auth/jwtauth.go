@@ -103,11 +103,12 @@ func (a *Authenticator) jwtUser(ctx context.Context, c oidcClaims) (User, error)
 	if userID == "" {
 		userID = c.PreferredUsername
 	}
-	user, err := a.users.Find(ctx, userID)
-	if err == nil && user.SSOUserID != nil && *user.SSOUserID == c.Subject {
+	// 합친 계정(MergeSSO)은 user_id 가 클레임과 달라 sub 로 찾는다
+	user, err := a.users.findBySSOSubject(ctx, c.Subject)
+	if err == nil {
 		return user, nil
 	}
-	if err != nil && !errors.Is(err, ErrUserNotFound) {
+	if !errors.Is(err, ErrUserNotFound) {
 		return User{}, fmt.Errorf("JWT 사용자 조회: %w", err)
 	}
 	user, err = a.users.upsertSSOUser(ctx, c)
