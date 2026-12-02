@@ -21,6 +21,8 @@ type fakeIdP struct {
 	mu           sync.Mutex
 	claims       map[string]any
 	rejectTokens bool
+	issued       int    // 토큰을 내준 횟수. access_token 은 at-<횟수> 다
+	refreshToken string // 지금 쓸 수 있는 refresh_token. 비우면 IdP 가 세션을 끊은 것이다
 }
 
 func newFakeIdP(t *testing.T) *fakeIdP {
@@ -29,15 +31,19 @@ func newFakeIdP(t *testing.T) *fakeIdP {
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintf(w, `{"authorization_endpoint":"%[1]s/auth","token_endpoint":"%[1]s/token","userinfo_endpoint":"%[1]s/userinfo"}`, idp.URL)
 	})
-	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		idp.mu.Lock()
 		defer idp.mu.Unlock()
-		if idp.rejectTokens {
+		_ = r.ParseForm()
+		if idp.rejectTokens || (r.PostForm.Get("grant_type") == "refresh_token" && r.PostForm.Get("refresh_token") != idp.refreshToken) {
 			w.WriteHeader(400)
 			_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
 			return
 		}
-		_, _ = io.WriteString(w, `{"access_token":"at-1"}`)
+		// Keycloak 처럼 refresh_token 을 쓸 때마다 새로 준다(옛 것은 버린다)
+		idp.issued++
+		idp.refreshToken = fmt.Sprintf("rt-%d", idp.issued)
+		fmt.Fprintf(w, `{"access_token":"at-%[1]d","id_token":"idt-%[1]d","refresh_token":%[2]q,"expires_in":300}`, idp.issued, idp.refreshToken)
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, _ *http.Request) {
 		idp.mu.Lock()

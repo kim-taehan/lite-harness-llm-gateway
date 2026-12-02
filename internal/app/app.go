@@ -44,6 +44,8 @@ type Config struct {
 	DrainTimeout time.Duration     // 정상 종료 때 진행 중인 요청을 기다리는 시간
 	Login        auth.LoginMethods // GATEWAY_LOGIN_METHODS
 	SSO          auth.OIDCConfig   // 로그인 방식에 sso 가 있을 때만 쓴다
+	// GATEWAY_SSO_KEEP_IDP_TOKEN=true: SSO 로그인 때 IdP 토큰을 봉해 두고, 앱이 POST /gateway/sso/idp_token 으로 IdP access token 을 받아 간다
+	KeepIDPToken bool
 	JWT          auth.JWTConfig    // GATEWAY_JWT_ISSUER 가 있을 때만 켜진다. Keycloak 토큰으로 API 를 직접 부른다
 	Groups       auth.GroupMapping // GATEWAY_GROUP_MAP. Keycloak 그룹 → 팀·관리자. JWT 호출과 SSO 로그인이 같이 쓴다
 	CORS         CORSConfig        // GATEWAY_CORS_ORIGINS, GATEWAY_CORS_ALLOW_CREDENTIALS
@@ -124,7 +126,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	return Config{Listen: listen, JWT: jwt, Groups: groups, MasterKey: masterKey, DatabaseURL: databaseURL, DrainTimeout: 60 * time.Second, Login: methods, SSO: sso,
 		CORS: loadCORS(getenv), TrustedProxies: proxies, CounterStore: counterStore, RedisURL: redisURL,
-		TLSCertFile: tlsCert, TLSKeyFile: tlsKey, AuditRetention: auditRetention, LimitsFailClosed: failClosed, AllowedIPsDisabled: strings.EqualFold(strings.TrimSpace(getenv("GATEWAY_ALLOWED_IPS_DISABLE")), "true")}, nil
+		TLSCertFile: tlsCert, TLSKeyFile: tlsKey, AuditRetention: auditRetention, LimitsFailClosed: failClosed, AllowedIPsDisabled: strings.EqualFold(strings.TrimSpace(getenv("GATEWAY_ALLOWED_IPS_DISABLE")), "true"),
+		KeepIDPToken: strings.EqualFold(strings.TrimSpace(getenv("GATEWAY_SSO_KEEP_IDP_TOKEN")), "true")}, nil
 }
 
 // loadJWT 는 GATEWAY_JWT_* 를 읽는다. GATEWAY_JWT_ISSUER 가 없으면 JWT 직접 인증은 꺼진다
@@ -249,7 +252,7 @@ func newIdentity(db *core.DB) identity {
 // newLogin 은 설정한 로그인 방식으로 로그인을 만든다. SSO 를 골랐으면 Keycloak 설정을 읽는다
 func newLogin(ctx context.Context, cfg Config, id identity, logger *slog.Logger) (*auth.Login, error) {
 	return auth.NewLogin(ctx, auth.LoginDeps{Methods: cfg.Login, Master: cfg.MasterKey, OIDC: cfg.SSO, Groups: cfg.Groups, Users: id.users, Teams: id.teams,
-		Client: &http.Client{Timeout: 10 * time.Second, Transport: noProxyTransport()}, Proxies: cfg.TrustedProxies, Events: admin.NewAuthAudit(id.db, time.Now, cfg.MasterKey.AuditChainKey(), logger), Now: time.Now, Logger: logger})
+		Client: &http.Client{Timeout: 10 * time.Second, Transport: noProxyTransport()}, Proxies: cfg.TrustedProxies, Events: admin.NewAuthAudit(id.db, time.Now, cfg.MasterKey.AuditChainKey(), logger), KeepIDPToken: cfg.KeepIDPToken, Now: time.Now, Logger: logger})
 }
 
 // parts 는 조립에 필요한, 이미 만들어 둔 부품이다

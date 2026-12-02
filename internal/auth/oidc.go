@@ -43,6 +43,9 @@ type oidcClient struct {
 	authorize string
 	token     string
 	userinfo  string
+	// offlineAccess 면 offline_access 도 청한다. SSO 로그인 토큰을 보관할 때만 켠다: 보통 refresh_token 은 IdP 로그인 세션과 함께 끝나
+	// 7일짜리 로그인 키보다 먼저 죽을 수 있다(설정한 IdP 의 세션 시간에 따른다). litellm 은 generic OIDC 면 GENERIC_SCOPE 에 넣어야 청한다(설계 9장)
+	offlineAccess bool
 }
 
 // discoverOIDC 는 issuer 의 /.well-known/openid-configuration 에서 엔드포인트를 읽는다
@@ -78,11 +81,15 @@ func (o *oidcClient) redirectURI() string {
 func (o *oidcClient) authorizeURL(state string) (string, string) {
 	verifier := randomURLSafe(32)
 	sum := sha256.Sum256([]byte(verifier))
+	scope := "openid email profile"
+	if o.offlineAccess {
+		scope += " offline_access"
+	}
 	q := url.Values{
 		"response_type":         {"code"},
 		"client_id":             {o.cfg.ClientID},
 		"redirect_uri":          {o.redirectURI()},
-		"scope":                 {"openid email profile"},
+		"scope":                 {scope},
 		"state":                 {state},
 		"code_challenge":        {base64.RawURLEncoding.EncodeToString(sum[:])},
 		"code_challenge_method": {"S256"},
@@ -107,16 +114,38 @@ type tokenExchangeError struct{ message string }
 
 func (e *tokenExchangeError) Error() string { return e.message }
 
-// exchange 는 코드를 토큰으로 바꾸고 userinfo 를 읽는다
-func (o *oidcClient) exchange(ctx context.Context, code, verifier string) (oidcClaims, error) {
-	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}, "redirect_uri": {o.redirectURI()}}
+// oidcTokens 는 IdP 토큰 엔드포인트의 응답이다. 값이 비밀이라 그대로 로그에 찍지 않는다
+type oidcTokens struct {
+	AccessToken  string `json:"access_token"`
+	IDToken      string `json:"id_token"`
+	RefreshToken string `json:"refresh_token"`
+	ExpiresIn    int    `json:"expires_in"`
+}
+
+// exchange 는 코드를 토큰으로 바꾸고 userinfo 를 읽는다. 토큰은 SSO 로그인 토큰 보관(ssoassertion.go)이 쓴다
+func (o *oidcClient) exchange(ctx context.Context, code, verifier string) (oidcClaims, oidcTokens, error) {
+	tokens, err := o.requestToken(ctx, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}, "redirect_uri": {o.redirectURI()}})
+	if err != nil {
+		return oidcClaims{}, oidcTokens{}, err
+	}
+	claims, err := o.readUserinfo(ctx, tokens.AccessToken)
+	return claims, tokens, err
+}
+
+// refresh 는 refresh_token 으로 새 access token 을 받는다. 로그인 때와 같은 클라이언트 인증을 쓴다(litellm sso_assertion_refresher 와 같다)
+func (o *oidcClient) refresh(ctx context.Context, refreshToken string) (oidcTokens, error) {
+	return o.requestToken(ctx, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refreshToken}})
+}
+
+// requestToken 은 토큰 엔드포인트를 부른다. IdP 가 거절하면 *tokenExchangeError 다
+func (o *oidcClient) requestToken(ctx context.Context, form url.Values) (oidcTokens, error) {
 	// litellm: secret 이 있으면 Basic 인증, 없으면(공개 클라이언트) 본문에 client_id
 	if o.cfg.ClientSecret == "" {
 		form.Set("client_id", o.cfg.ClientID)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, o.token, strings.NewReader(form.Encode()))
 	if err != nil {
-		return oidcClaims{}, err
+		return oidcTokens{}, err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	if o.cfg.ClientSecret != "" {
@@ -124,21 +153,19 @@ func (o *oidcClient) exchange(ctx context.Context, code, verifier string) (oidcC
 	}
 	resp, err := o.http.Do(req)
 	if err != nil {
-		return oidcClaims{}, err
+		return oidcTokens{}, err
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode != http.StatusOK {
 		// litellm: "Token exchange failed: <status> - <본문 500자>"
-		return oidcClaims{}, &tokenExchangeError{fmt.Sprintf("Token exchange failed: %d - %s", resp.StatusCode, truncate(string(body), 500))}
+		return oidcTokens{}, &tokenExchangeError{fmt.Sprintf("Token exchange failed: %d - %s", resp.StatusCode, truncate(string(body), 500))}
 	}
-	var token struct {
-		AccessToken string `json:"access_token"`
+	var tokens oidcTokens
+	if err := json.Unmarshal(body, &tokens); err != nil || tokens.AccessToken == "" {
+		return oidcTokens{}, &tokenExchangeError{"Token exchange failed: no access_token"}
 	}
-	if err := json.Unmarshal(body, &token); err != nil || token.AccessToken == "" {
-		return oidcClaims{}, &tokenExchangeError{"Token exchange failed: no access_token"}
-	}
-	return o.readUserinfo(ctx, token.AccessToken)
+	return tokens, nil
 }
 
 func (o *oidcClient) readUserinfo(ctx context.Context, accessToken string) (oidcClaims, error) {

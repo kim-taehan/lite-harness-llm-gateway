@@ -143,7 +143,11 @@ func (l *Login) webSignIn(w http.ResponseWriter, r *http.Request) {
 		writePage(w, http.StatusOK, "signin", page{Title: "LiteLLM Login", Action: l.publicURL + "/login", Password: true})
 		return
 	}
-	state := randomURLSafe(16) // CLI 의 litellm-session-token: 접두어가 없어 콜백이 대시보드 흐름으로 가른다
+	l.redirectWithPKCECookies(w, r, randomURLSafe(16)) // CLI 의 litellm-session-token: 접두어가 없어 콜백이 대시보드 흐름으로 가른다
+}
+
+// redirectWithPKCECookies 는 state 와 PKCE verifier 를 브라우저 쿠키에 묶고 Keycloak 으로 보낸다(대시보드·IdP 토큰 재연결)
+func (l *Login) redirectWithPKCECookies(w http.ResponseWriter, r *http.Request, state string) {
 	target, verifier := l.oidc.authorizeURL(state)
 	for name, value := range map[string]string{"litellm_oauth_state": state, "litellm_pkce_verifier": verifier} {
 		http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: int(cliFlowTTL.Seconds()),
@@ -152,20 +156,30 @@ func (l *Login) webSignIn(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
-// webCallback 은 대시보드 SSO 의 끝이다(L 5.2). 세션 JWT 는 쿠키로만 간다. 대시보드가 /ui/ 에서 그 쿠키를 읽는다
-func (l *Login) webCallback(w http.ResponseWriter, r *http.Request) {
+// ssoUserFromPKCECookies 는 redirectWithPKCECookies 로 시작한 로그인의 콜백에서 사용자를 저장하고 쿠키를 지운다
+func (l *Login) ssoUserFromPKCECookies(w http.ResponseWriter, r *http.Request) (User, oidcTokens, bool) {
 	verifier, err := r.Cookie("litellm_pkce_verifier")
 	if err != nil {
 		core.ProxyError{Status: 400, Type: "auth_error", Param: "state", Message: "Missing PKCE verifier cookie. Start the SSO login again."}.Write(w)
-		return
+		return User{}, oidcTokens{}, false
 	}
-	user, ok := l.ssoUser(w, r, verifier.Value)
+	user, tokens, ok := l.ssoUser(w, r, verifier.Value)
 	if !ok {
-		return
+		return User{}, oidcTokens{}, false
 	}
 	for _, name := range []string{"litellm_oauth_state", "litellm_pkce_verifier"} {
 		http.SetCookie(w, &http.Cookie{Name: name, Value: "", Path: "/", MaxAge: -1})
 	}
+	return user, tokens, true
+}
+
+// webCallback 은 대시보드 SSO 의 끝이다(L 5.2). 세션 JWT 는 쿠키로만 간다. 대시보드가 /ui/ 에서 그 쿠키를 읽는다
+func (l *Login) webCallback(w http.ResponseWriter, r *http.Request) {
+	user, tokens, ok := l.ssoUserFromPKCECookies(w, r)
+	if !ok {
+		return
+	}
+	l.keepSSOAssertion(r.Context(), user.UserID, tokens)
 	if _, ok := l.startUISession(w, r, user, uiMethodSSO); ok {
 		http.Redirect(w, r, l.publicURL+"/ui/?login=success", http.StatusSeeOther)
 	}

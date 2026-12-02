@@ -8,7 +8,7 @@ import (
 // Event 는 신원과 관련된 사건이다(로그인, 로그아웃, 비밀번호 변경). 감사 로그가 받아 적는다.
 // auth 는 감사 저장소를 모른다(의존 방향이 admin → auth 라서). 조립 지점이 EventSink 를 넣어 준다
 type Event struct {
-	// Action 은 login_success, login_failed, logout, password_changed, onboarding_claimed, access_denied 중 하나다
+	// Action 은 login_success, login_failed, logout, password_changed, onboarding_claimed, access_denied, group_sync, sso_idp_token(앱이 IdP 토큰을 받아 감), sso_idp_reauth(IdP 토큰을 다시 받으려고 SSO 로그인) 중 하나다
 	Action string
 	// UserID 는 행위자다. 실패한 로그인은 사용자를 알 수 없어 시도한 아이디(길이를 줄인 값)다
 	UserID string

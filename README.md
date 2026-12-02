@@ -23,6 +23,7 @@ GATEWAY_MASTER_KEY=sk-... GATEWAY_DATABASE_URL=postgres://user:pass@db:5432/gate
 | `GATEWAY_DATABASE_URL` | 없음(필수) | PostgreSQL. 기동 때 마이그레이션을 적용한다(여러 대가 동시에 떠도 한 대만) |
 | `GATEWAY_LISTEN` | `:4000` | 수신 주소(litellm 기본 포트) |
 | `GATEWAY_LOGIN_METHODS` | 비면 `password`(`GATEWAY_SSO_ISSUER` 가 있으면 `sso,password`) | 로그인 방식: `password`(litellm 자체 로그인), `sso`(Keycloak), `sso,password`. `sso` 를 고르면 `GATEWAY_SSO_ISSUER`·`GATEWAY_SSO_CLIENT_ID`·`GATEWAY_SSO_CLIENT_SECRET`·`GATEWAY_PUBLIC_URL` 이 필요하다 |
+| `GATEWAY_SSO_KEEP_IDP_TOKEN` | 없음 | `true` 면 SSO 로그인 때 IdP 의 id_token·refresh_token 을 봉해 DB 에 두고, 앱이 로그인 키로 `POST /gateway/sso/idp_token` 을 부르면 IdP access token 을 새로 받아 준다(앱·플러그인이 사내 API 를 부를 때). `sso_reauth_required` 를 받으면 앱이 `GET /gateway/sso/idp_reauth` 를 브라우저로 열어 로그인 키는 그대로 두고 토큰만 다시 받는다. 켜면 SSO 로그인 때 `offline_access` 도 청한다(IdP 가 허용해야 한다). 로그인 방식에 `sso` 가 있어야 한다. 마스터 키를 바꾸면 보관한 값은 못 풀고 다음 SSO 로그인 때 새로 저장된다 |
 | `GATEWAY_COUNTER_STORE` | `memory` | 한도 카운터 저장소. 게이트웨이를 여러 대 띄울 때는 `redis` |
 | `GATEWAY_REDIS_URL` | 없음 | `redis` 일 때 필수. `redis://[:비밀번호@]호스트:6379/0`(TLS 는 `rediss://`). 기동 때 연결을 확인한다 |
 | `GATEWAY_LIMITS_FAIL_CLOSED` | 없음 | `true` 면 Redis 장애 동안 RPM·TPM·TPD·동시성 한도가 걸린 요청을 503 으로 거부한다(예산만 있거나 한도 없는 요청은 통과). 기본은 메모리 카운터로 이어서 처리한다. `redis` 저장소에서만 쓸 수 있다 |

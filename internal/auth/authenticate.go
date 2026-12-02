@@ -35,6 +35,8 @@ type Principal struct {
 	OptedOutGuardrails      []string
 	// 대시보드 세션 키로 들어왔을 때만 있다(litellm login_method). 로그아웃은 이것이 있어야 한다
 	UIMethod string
+	// LoginKey 는 로그인 키(데스크탑·대시보드 세션)로 들어왔다는 뜻이다. 가상 키는 스크립트에 오래 박혀 쓰이므로 IdP 토큰을 내주지 않는 데 쓴다
+	LoginKey bool
 	// 관리자가 정한 비밀번호로 대시보드에 들어온 세션이다. 비밀번호를 바꿀 때까지 resetAllowedRoutes 만 부른다
 	PasswordResetRequired bool
 }
@@ -190,7 +192,7 @@ func (a *Authenticator) authenticateLogin(ctx context.Context, key string) (Prin
 		// 로그아웃한 세션이다. 만료와 같은 문구로 답해 대시보드가 로그인 화면으로 보내게 한다
 		return Principal{}, expiredKeyError(key, *user.UISessionsRevokedAt, now)
 	}
-	p := Principal{UserID: user.UserID, Role: user.EffectiveRole(), KeyToken: hashKey(key), UIMethod: claims.UIMethod,
+	p := Principal{UserID: user.UserID, Role: user.EffectiveRole(), KeyToken: hashKey(key), UIMethod: claims.UIMethod, LoginKey: true,
 		PasswordResetRequired: claims.UIMethod == uiMethodPassword && user.PasswordResetRequired}
 	if claims.TeamID == "" {
 		p.KeyModels = user.Models // 팀이 없으면 사용자 허용 모델(litellm 과 같다)

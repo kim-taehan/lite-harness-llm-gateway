@@ -62,8 +62,10 @@ type Login struct {
 	publicURL string
 	proxies   TrustedProxies // 시도 제한이 쓰는 클라이언트 주소를 정할 때 X-Forwarded-For 를 믿는 앞단
 	events    EventSink      // 로그인·비밀번호 사건을 받아 적는 곳. nil 이면 기록하지 않는다
-	now       func() time.Time
-	logger    *slog.Logger
+	// assertions 는 SSO 로그인 토큰 보관이다(ssoassertion.go). GATEWAY_SSO_KEEP_IDP_TOKEN 을 켜지 않았으면 nil
+	assertions *ssoAssertions
+	now        func() time.Time
+	logger     *slog.Logger
 }
 
 // LoginDeps 는 NewLogin 이 받는 값이다. Client 는 SSO 설정을 읽을 때만 쓴다
@@ -79,8 +81,10 @@ type LoginDeps struct {
 	Proxies TrustedProxies
 	// Events 는 로그인·비밀번호 사건을 받아 적는 곳이다(선택)
 	Events EventSink
-	Now    func() time.Time
-	Logger *slog.Logger
+	// KeepIDPToken 이면 SSO 로그인 때 IdP 토큰을 봉해 두고 앱에 IdP access token 을 내준다(GATEWAY_SSO_KEEP_IDP_TOKEN)
+	KeepIDPToken bool
+	Now          func() time.Time
+	Logger       *slog.Logger
 }
 
 // NewLogin 은 로그인 방식에 sso 를 골랐으면 Keycloak 설정을 읽는다. 설정이 없거나 닿지 않으면 기동을 멈춘다
@@ -99,6 +103,13 @@ func NewLogin(ctx context.Context, d LoginDeps) (*Login, error) {
 		}
 		l.oidc = discovered
 	}
+	if d.KeepIDPToken {
+		if !d.Methods.SSO {
+			return nil, errors.New("GATEWAY_SSO_KEEP_IDP_TOKEN 은 SSO 로그인 토큰을 보관한다. GATEWAY_LOGIN_METHODS 에 sso 가 있어야 한다")
+		}
+		l.assertions = &ssoAssertions{db: d.Users.db, box: d.Master.SSOAssertionBox()}
+		l.oidc.offlineAccess = true
+	}
 	return l, nil
 }
 
@@ -114,6 +125,10 @@ func (l *Login) Routes() []core.Route {
 	routes = append(routes, l.dashboardRoutes()...)
 	if l.methods.SSO {
 		routes = append(routes, core.Route{Method: http.MethodGet, Path: "/sso/callback", Access: public, Handler: l.callback})
+	}
+	if l.assertions != nil {
+		routes = append(routes, core.Route{Method: http.MethodPost, Path: "/gateway/sso/idp_token", Access: core.Authenticated(), Handler: l.idpToken},
+			core.Route{Method: http.MethodGet, Path: "/gateway/sso/idp_reauth", Access: public, Handler: l.idpReauth})
 	}
 	if l.methods.Password {
 		routes = append(routes, core.Route{Method: http.MethodPost, Path: "/sso/cli/password/{login_id}", Access: public, Handler: l.passwordSignIn})
@@ -186,6 +201,10 @@ func (l *Login) callback(w http.ResponseWriter, r *http.Request) {
 			Message: "Invalid OAuth state parameter — does not match the browser-bound state cookie."}.Write(w)
 		return
 	}
+	if strings.HasPrefix(state, idpReauthState) {
+		l.idpReauthCallback(w, r)
+		return
+	}
 	loginID, isCLI := strings.CutPrefix(state, "litellm-session-token:")
 	if !isCLI {
 		l.webCallback(w, r)
@@ -197,19 +216,20 @@ func (l *Login) callback(w http.ResponseWriter, r *http.Request) {
 		flowNotFound(w)
 		return
 	}
-	if user, ok := l.ssoUser(w, r, verifier); ok {
+	if user, tokens, ok := l.ssoUser(w, r, verifier); ok {
+		l.keepSSOAssertion(r.Context(), user.UserID, tokens)
 		l.finishSignIn(w, r, loginID, user)
 	}
 }
 
-// ssoUser 는 콜백의 코드를 토큰으로 바꾸고 그 사용자를 저장한다(데스크탑·대시보드 공통)
-func (l *Login) ssoUser(w http.ResponseWriter, r *http.Request, verifier string) (User, bool) {
+// ssoUser 는 콜백의 코드를 토큰으로 바꾸고 그 사용자를 저장한다(데스크탑·대시보드·IdP 토큰 재연결 공통). 받은 IdP 토큰도 돌려준다
+func (l *Login) ssoUser(w http.ResponseWriter, r *http.Request, verifier string) (User, oidcTokens, bool) {
 	code := r.URL.Query().Get("code")
 	if code == "" {
 		core.ProxyError{Status: 400, Type: "auth_error", Param: "code", Message: "Missing authorization code in callback"}.Write(w)
-		return User{}, false
+		return User{}, oidcTokens{}, false
 	}
-	claims, err := l.oidc.exchange(r.Context(), code, verifier)
+	claims, tokens, err := l.oidc.exchange(r.Context(), code, verifier)
 	if err != nil {
 		l.logger.Warn("SSO 코드 교환 실패", "err", err)
 		message := "SSO sign-in failed"
@@ -218,7 +238,7 @@ func (l *Login) ssoUser(w http.ResponseWriter, r *http.Request, verifier string)
 			message = rejected.message // IdP 가 거절한 이유만 보여 준다. 연결 오류는 내부 주소가 섞여 있어 감춘다
 		}
 		core.ProxyError{Status: 401, Type: "auth_error", Param: "None", Message: message}.Write(w)
-		return User{}, false
+		return User{}, oidcTokens{}, false
 	}
 	user, err := l.users.upsertSSOUser(r.Context(), claims)
 	if err == nil {
@@ -228,23 +248,23 @@ func (l *Login) ssoUser(w http.ResponseWriter, r *http.Request, verifier string)
 	case errors.Is(err, errSSOSubjectMismatch):
 		core.ProxyError{Status: 403, Type: "auth_error", Param: "None",
 			Message: "This email already belongs to a different SSO identity. Ask an admin to resolve the conflict."}.Write(w)
-		return User{}, false
+		return User{}, oidcTokens{}, false
 	case errors.Is(err, errSSOEmailUnverified):
 		core.ProxyError{Status: 403, Type: "auth_error", Param: "None",
 			Message: "This account already exists. Verify your email at the identity provider before signing in with SSO."}.Write(w)
-		return User{}, false
+		return User{}, oidcTokens{}, false
 	case errors.Is(err, errSSOUserDeleted):
 		userDeletedError().Write(w)
-		return User{}, false
+		return User{}, oidcTokens{}, false
 	case errors.Is(err, errUserDisabled):
 		core.ProxyError{Status: 403, Type: "auth_error", Param: "None", Message: "This account is disabled. Ask an admin to re-enable it."}.Write(w)
-		return User{}, false
+		return User{}, oidcTokens{}, false
 	case err != nil:
 		l.logger.Error("SSO 사용자 저장 실패", "err", err)
 		detail(w, http.StatusInternalServerError, "Failed to retrieve user information from SSO")
-		return User{}, false
+		return User{}, oidcTokens{}, false
 	}
-	return user, true
+	return user, tokens, true
 }
 
 func (l *Login) passwordSignIn(w http.ResponseWriter, r *http.Request) {

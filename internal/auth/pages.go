@@ -44,6 +44,12 @@ a.button{background:#24292f}.or{text-align:center;color:#8c959f;font-size:12px;m
 <p>로그인이 끝났습니다. 이 창을 닫고 앱으로 돌아가세요.</p>
 <script>window.close();</script>
 {{template "tail" .}}{{end}}
+
+{{define "reauthed"}}{{template "head" .}}
+<h1>SSO 다시 연결됨</h1>
+<p><strong>{{.Account}}</strong> 계정으로 다시 연결했습니다. 이 창을 닫고 앱으로 돌아가세요.</p>
+<p>앱에 다른 계정으로 로그인해 있다면 앱에서 다시 로그인하세요.</p>
+{{template "tail" .}}{{end}}
 `))
 
 type page struct {
@@ -54,6 +60,7 @@ type page struct {
 	SSO      bool
 	Password bool
 	SSOURL   string
+	Account  string // IdP 토큰 재연결에서 다시 로그인한 계정
 }
 
 func writePage(w http.ResponseWriter, status int, name string, p page) {
