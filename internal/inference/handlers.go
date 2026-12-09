@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"llm-gateway/internal/auth"
@@ -46,6 +47,8 @@ func (h *Handlers) Routes() []core.Route {
 		{Method: http.MethodPost, Path: "/embeddings", Access: any, Handler: h.proxy(apiEmbeddings)},
 		{Method: http.MethodGet, Path: "/v1/models", Access: any, Handler: h.models},
 		{Method: http.MethodGet, Path: "/models", Access: any, Handler: h.models},
+		{Method: http.MethodGet, Path: "/v1/models/{model_id}", Access: any, Handler: h.model},
+		{Method: http.MethodGet, Path: "/models/{model_id}", Access: any, Handler: h.model},
 		{Method: http.MethodGet, Path: "/model_group/info", Access: any, Handler: h.modelGroupInfo},
 		// 헬스 체크는 업스트림을 실제로 부르므로 관리자만(litellm 도 관리 라우트다)
 		{Method: http.MethodGet, Path: "/health", Access: core.Roles(core.RoleProxyAdmin), Handler: h.health},
@@ -171,7 +174,7 @@ func readJSONObject(w http.ResponseWriter, r *http.Request) (map[string]any, err
 
 // models 는 OpenAI /v1/models 다. litellm 처럼 이 키가 쓸 수 있는 모델 이름만 준다
 func (h *Handlers) models(w http.ResponseWriter, r *http.Request) {
-	names, _, err := h.groups(r)
+	names, byName, err := h.groups(r)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
@@ -192,10 +195,57 @@ func (h *Handlers) models(w http.ResponseWriter, r *http.Request) {
 	}
 	data := make([]map[string]any, 0, len(names))
 	for _, n := range names {
-		// litellm 은 created 를 고정값, owned_by 를 "openai" 로 준다
-		data = append(data, map[string]any{"id": n, "object": "model", "created": 1677610602, "owned_by": "openai"})
+		// litellm 은 목록의 owned_by 를 프로바이더와 상관없이 "openai" 로 준다
+		data = append(data, modelObject(n, byName[n], "openai"))
 	}
 	core.WriteJSON(w, http.StatusOK, map[string]any{"object": "list", "data": data})
+}
+
+// model 은 OpenAI /v1/models/{model_id} 다. litellm 처럼 목록에 보이는 모델만 주고(접근 그룹 이름은 아니다), owned_by 는 그 모델의 프로바이더다
+func (h *Handlers) model(w http.ResponseWriter, r *http.Request) {
+	names, byName, err := h.groups(r)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	id := r.PathValue("model_id")
+	if !slices.Contains(names, id) {
+		// litellm 문구(proxy/utils.py validate_model_access)
+		core.DetailError{Status: http.StatusNotFound, Detail: "The model `" + id + "` does not exist or is not accessible"}.Write(w)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, modelObject(id, byName[id], byName[id][0].Provider))
+}
+
+// modelObject 는 litellm create_model_info_response 의 모델 객체다. mode 는 첫 배포에 정한 값, 토큰 한도는 그룹에서 가장 넓은 값이고 모르면 칸을 뺀다.
+// 접근 그룹 이름처럼 배포가 없는 이름은 기본 칸만 있다
+func modelObject(name string, group []Deployment, ownedBy string) map[string]any {
+	// created 는 litellm 고정값(DEFAULT_MODEL_CREATED_AT_TIME)
+	m := map[string]any{"id": name, "object": "model", "created": 1677610602, "owned_by": ownedBy}
+	if len(group) == 0 {
+		return m
+	}
+	if mode, _ := group[0].ExtraInfo["mode"].(string); strings.TrimSpace(mode) != "" {
+		m["mode"] = mode
+	}
+	if v := widest(group, func(d Deployment) *int64 { return d.MaxInputTokens }); v != nil {
+		m["max_input_tokens"] = *v
+	}
+	if v := widest(group, func(d Deployment) *int64 { return d.MaxOutputTokens }); v != nil {
+		m["max_output_tokens"] = *v
+	}
+	return m
+}
+
+// widest 는 배포들의 한도 가운데 가장 큰 값이다. 정한 배포가 없으면 nil
+func widest(group []Deployment, limit func(Deployment) *int64) *int64 {
+	var best *int64
+	for _, d := range group {
+		if v := limit(d); v != nil && (best == nil || *v > *best) {
+			best = v
+		}
+	}
+	return best
 }
 
 // modelGroupInfo 는 litellm /model_group/info 다. 데스크탑이 컨텍스트 길이·추론 지원을 여기서 읽는다

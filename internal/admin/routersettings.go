@@ -25,6 +25,9 @@ var routerFieldInfo = map[string]row{
 		"field_description": "Time in seconds to cooldown a deployment after failure"},
 	"fallbacks": {"field_type": "List", "field_default": []any{}, "ui_field_name": "Fallbacks",
 		"field_description": "List of fallback model mappings"},
+	// litellm 은 litellm_settings 칸이라 ROUTER_SETTINGS_FIELDS 에 없다(설계 4.4)
+	inference.KeepaliveSettingKey: {"field_type": "Float", "field_default": nil, "ui_field_name": "SSE Keepalive Interval",
+		"field_description": "Seconds between SSE keepalive comments while a streaming request waits for the upstream's first response. Off when empty or 0"},
 }
 
 // callbacksConfig 는 GET /get/config/callbacks 다. 콜백·알림은 없어 빈 값이고, router_settings 는 지금 적용되는 값이다

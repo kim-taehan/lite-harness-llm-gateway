@@ -297,6 +297,8 @@
   "general.cooldown_timeHint": "How long a failing deployment is taken out. Only applies when a model has 2+ deployments. Default 5",
   "general.fallbacks": "Fallback models",
   "general.fallbacksHint": "One per line: \"model = fallback1, fallback2\". Tried in order when the model keeps failing. Use * as the model for all models",
+  "general.sse_keepalive_ping_interval_seconds": "Stream keepalive interval (s)",
+  "general.sse_keepalive_ping_interval_secondsHint": "While a streaming request waits for the model's first response, send an empty signal at this interval so a front proxy (nginx: 60s by default) does not drop the connection. The response is opened early, so a later error arrives inside the stream instead of as an HTTP status. Empty or 0 turns it off (default). A model's keepalive_seconds wins when all its deployments agree",
   "general.invalidNumber": "{field} is out of the allowed range",
   "general.fallbackInvalid": "Could not read fallback line: {line}",
   "settings.ipTitle": "IP allowlist",

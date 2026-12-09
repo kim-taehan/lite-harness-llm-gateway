@@ -199,6 +199,54 @@ func TestModels_ShowsOnlyAllowedModelsAndGroupInfo(t *testing.T) {
 	}
 }
 
+// litellm 처럼 목록과 단건이 같은 모델 객체(mode·가장 넓은 토큰 한도)를 주고, 단건만 owned_by 가 프로바이더다
+func TestModels_ObjectCarriesModeAndWidestLimitsAndSingleLookup(t *testing.T) {
+	api := newAPI(t)
+	for _, maxInput := range []int{4096, 32768} {
+		api.ok("POST", "/model/new", map[string]any{"model_name": "chat", "litellm_params": map[string]any{"model": "ollama/c", "api_base": "http://127.0.0.1:1"},
+			"model_info": map[string]any{"max_input_tokens": maxInput, "mode": "chat"}})
+	}
+	api.ok("POST", "/model/new", map[string]any{"model_name": "plain", "litellm_params": map[string]any{"model": "ollama/p", "api_base": "http://127.0.0.1:1"}})
+	key := api.ok("POST", "/key/generate", map[string]any{"models": []string{"chat"}})["key"].(string)
+	get := func(path, bearer string) (int, map[string]any) {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rec := httptest.NewRecorder()
+		api.h.ServeHTTP(rec, req)
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: JSON 이 아니다: %s", path, rec.Body.String())
+		}
+		return rec.Code, body
+	}
+
+	_, list := get("/v1/models", testMasterKey)
+	byID := map[string]map[string]any{}
+	for _, row := range list["data"].([]any) {
+		byID[row.(map[string]any)["id"].(string)] = row.(map[string]any)
+	}
+	if c := byID["chat"]; c["mode"] != "chat" || c["max_input_tokens"] != 32768.0 || c["owned_by"] != "openai" {
+		t.Errorf("목록의 chat = %v", c)
+	}
+	if p := byID["plain"]; p["mode"] != nil || p["max_input_tokens"] != nil || p["max_output_tokens"] != nil {
+		t.Errorf("정하지 않은 칸은 빠져야 한다: %v", p)
+	}
+
+	status, one := get("/v1/models/chat", key)
+	if status != 200 || one["id"] != "chat" || one["object"] != "model" || one["owned_by"] != "ollama" || one["max_input_tokens"] != 32768.0 {
+		t.Errorf("/v1/models/chat = %d %v", status, one)
+	}
+	if status, _ := get("/models/chat", key); status != 200 {
+		t.Errorf("/models/chat = %d", status)
+	}
+	for _, id := range []string{"plain", "missing"} {
+		status, body := get("/v1/models/"+id, key)
+		if status != 404 || body["detail"] != "The model `"+id+"` does not exist or is not accessible" {
+			t.Errorf("/v1/models/%s = %d %v", id, status, body)
+		}
+	}
+}
+
 func TestResponsesAndEmbeddings_RelayAndRecordUsage(t *testing.T) {
 	upstream, received := fakeOllama(t)
 	h, _, pool := testGateway(t)

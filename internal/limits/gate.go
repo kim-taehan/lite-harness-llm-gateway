@@ -49,7 +49,11 @@ type Permit struct {
 	// modelTPM 은 모델별 TPM 이 걸린 카운터 키다(응답 뒤 토큰을 더할 곳)
 	modelTPM []string
 	headers  map[string]string
+	key      Policy // 검사 때 읽은 키의 한도·사용액(litellm x-litellm-key-* 헤더)
 }
+
+// Key 는 검사 때 읽은 키의 한도와 사용액이다. 가상 키가 아니거나 한도 행이 없으면 빈 값이다
+func (p *Permit) Key() Policy { return p.key }
 
 // dailyWindow 는 하루 토큰 한도의 창이다. 윈도우가 에포크 기준으로 잘려 UTC 자정에 바뀐다(litellm 도 UTC 날짜 기준)
 const dailyWindow = 24 * time.Hour
@@ -138,7 +142,7 @@ func (g *Gate) Admit(ctx context.Context, s Subject) (*Permit, error) {
 	if g.countersDown() && (usesCounters(policies) || modelUsesCounters(models)) {
 		return nil, countersUnavailable()
 	}
-	permit := &Permit{gate: g, subject: s, limited: map[target]bool{}, daily: map[target]bool{}}
+	permit := &Permit{gate: g, subject: s, limited: map[target]bool{}, daily: map[target]bool{}, key: policies[target{ScopeKey, s.KeyToken}]}
 	if err := g.admitTargets(ctx, permit, wanted, policies, models, s.Model); err != nil {
 		permit.Release() // 앞 대상에서 잡은 동시성 슬롯을 돌려준다
 		return nil, err

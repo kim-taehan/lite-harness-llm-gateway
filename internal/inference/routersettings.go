@@ -29,8 +29,11 @@ const (
 	maxRetryAfter       = 60.0
 )
 
+// KeepaliveSettingKey 는 스트림 keepalive 간격(초)이다. litellm 은 litellm_settings 에 두지만 우리는 같은 화면에서 고치는 라우터 설정과 함께 둔다(설계 4.4)
+const KeepaliveSettingKey = "sse_keepalive_ping_interval_seconds"
+
 // RouterSettingKeys 는 우리가 저장하는 router_settings 칸이다(화면에 내는 순서)
-var RouterSettingKeys = []string{"num_retries", "retry_after", "allowed_fails", "cooldown_time", "fallbacks"}
+var RouterSettingKeys = []string{"num_retries", "retry_after", "allowed_fails", "cooldown_time", "fallbacks", KeepaliveSettingKey}
 
 // ErrRouterSettingInvalid 는 값의 모양이 틀린 설정이다. 메시지에 칸 이름이 있다
 var ErrRouterSettingInvalid = errors.New("라우터 설정 값이 올바르지 않다")
@@ -42,6 +45,8 @@ type RouterSettings struct {
 	AllowedFails *int // nil 이면 실패율 규칙(1분 5건 이상 중 50% 초과)을 쓴다
 	CooldownTime time.Duration
 	Fallbacks    []map[string][]string // [{"모델": ["폴백1", "폴백2"]}], "*" 는 모든 모델
+	// Keepalive 는 스트림 요청이 업스트림 첫 응답을 기다리는 동안 SSE 주석을 보내는 간격이다. 0 이면 끈다(litellm 기본값)
+	Keepalive time.Duration
 }
 
 func defaultRouterSettings() RouterSettings {
@@ -123,8 +128,12 @@ func (c *RouterConfig) Effective(ctx context.Context) (map[string]any, error) {
 	if fallbacks == nil {
 		fallbacks = []map[string][]string{}
 	}
+	var keepalive any // litellm 기본값 None
+	if settings.Keepalive > 0 {
+		keepalive = settings.Keepalive.Seconds()
+	}
 	return map[string]any{"routing_strategy": "simple-shuffle", "num_retries": settings.NumRetries, "retry_after": settings.RetryAfter.Seconds(),
-		"allowed_fails": allowedFails, "cooldown_time": settings.CooldownTime.Seconds(), "fallbacks": fallbacks}, nil
+		"allowed_fails": allowedFails, "cooldown_time": settings.CooldownTime.Seconds(), "fallbacks": fallbacks, KeepaliveSettingKey: keepalive}, nil
 }
 
 // Update 는 changes 의 칸만 바꾼다. 값이 null 인 칸은 지워 기본값으로 되돌린다. 모양이 틀리면 ErrRouterSettingInvalid 이고 아무것도 바꾸지 않는다
@@ -183,6 +192,13 @@ func parseRouterSettings(raw map[string]any) (RouterSettings, error) {
 		if f > 0 { // litellm 은 0 을 "정하지 않음"으로 보고 기본값을 쓴다(cooldown_time or DEFAULT)
 			s.CooldownTime = seconds(f)
 		}
+	}
+	if v, ok := raw[KeepaliveSettingKey]; ok {
+		f, ok := number(v)
+		if !ok || f < 0 {
+			return s, fmt.Errorf("%w: %s 는 0 이상의 초여야 한다(0 은 끔)", ErrRouterSettingInvalid, KeepaliveSettingKey)
+		}
+		s.Keepalive = seconds(f)
 	}
 	if v, ok := raw["fallbacks"]; ok {
 		rules, err := parseFallbacks(v)

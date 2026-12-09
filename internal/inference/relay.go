@@ -1,7 +1,6 @@
 package inference
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -104,7 +103,14 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 		x.capture = newBodyCapture(api, body, req.requested) // usage 청크를 켜기 전, 클라이언트가 보낸 모습으로 뜬다
 	}
 	clientWantsUsage := requestUsageChunk(body, api, req.stream)
-	resp, failure, err := h.dispatch(r.Context(), req, x)
+	globalKeepalive := h.router.Current(r.Context()).Keepalive
+	interval := keepaliveInterval(req.stream, globalKeepalive, deploymentsOf(req.active, req.requested))
+	w, result := h.dispatchKeepingAlive(r.Context(), w, req, x, interval)
+	if opened, ok := w.(*openedStream); ok {
+		defer opened.finish()
+	}
+	resp, failure, err := result.resp, result.failure, result.err
+	// keepalive 로 응답을 먼저 열었으면 헤더가 이미 나가 이 두 헤더는 실리지 않는다(litellm 도 같다)
 	w.Header().Set("x-litellm-attempted-retries", strconv.Itoa(x.attemptedRetries))
 	w.Header().Set("x-litellm-attempted-fallbacks", strconv.Itoa(x.attemptedFallbacks))
 	switch {
@@ -121,7 +127,7 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 		h.relayWhole(w, resp, x, api, req.guardrails)
 		return
 	}
-	h.relayStream(w, r, resp, x, clientWantsUsage)
+	h.relayStream(w, r, resp, x, clientWantsUsage, streamKeepalive(globalKeepalive, x.deployment))
 }
 
 // writeFailure 는 모든 시도가 실패했을 때의 응답이다. 업스트림이 오류로 답했으면 그 본문을 그대로, 아니면 게이트웨이 문구로 답한다
@@ -231,25 +237,41 @@ func (h *Handlers) relayWhole(w http.ResponseWriter, resp *http.Response, x *exc
 	if x.capture != nil {
 		x.capture.setResponse(data)
 	}
+	var prompt, completion int
+	if x.usage != nil {
+		prompt, completion = x.usage.tokens()
+	}
+	responseCost := cost(x.deployment, prompt, completion)
+	h.setLitellmHeaders(w.Header(), x, &responseCost)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(data)
 }
 
-// relayStream 은 SSE 를 줄 단위로 읽어 바로 쓰고 이벤트마다 내보낸다. 모아서 보내지 않는다(설계 4.4)
-func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *http.Response, x *exchange, clientWantsUsage bool) {
-	header := w.Header()
-	header.Set("Content-Type", "text/event-stream")
-	header.Set("Cache-Control", "no-cache")
-	header.Set("Connection", "keep-alive")
-	header.Set("X-Accel-Buffering", "no") // nginx 가 앞에 있어도 모으지 않게
-	w.WriteHeader(http.StatusOK)
+// relayStream 은 SSE 를 줄 단위로 읽어 바로 쓰고 이벤트마다 내보낸다. 모아서 보내지 않는다(설계 4.4).
+// keepalive 가 있으면 업스트림이 그 시간 동안 조용할 때 이벤트 사이에 ": ping" 을 끼운다
+func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *http.Response, x *exchange, clientWantsUsage bool, keepalive time.Duration) {
+	h.setLitellmHeaders(w.Header(), x, nil) // 비용은 스트림이 끝나야 알므로 싣지 않는다
+	startSSE(w)
 	flusher := http.NewResponseController(w)
 
-	reader := bufio.NewReaderSize(resp.Body, 64<<10)
+	next, stop := streamReader(resp.Body, keepalive)
+	defer stop()
 	skipBlank := false
+	atBoundary := true // 마지막으로 쓴 줄이 이벤트 끝이다. ping 을 이벤트 한가운데 끼우지 않는다
 	for {
-		line, err := reader.ReadBytes('\n')
+		line, idle, err := next()
+		if idle {
+			if !atBoundary {
+				continue
+			}
+			if _, werr := w.Write(ssePing); werr != nil {
+				x.cancel()
+				return
+			}
+			_ = flusher.Flush()
+			continue
+		}
 		if len(line) > 0 {
 			out, keep := h.streamLine(line, x, clientWantsUsage)
 			switch {
@@ -263,7 +285,8 @@ func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *htt
 					x.cancel()
 					return // 클라이언트가 끊었다. defer 가 업스트림 본문을 닫는다
 				}
-				if len(bytes.TrimSpace(out)) == 0 {
+				atBoundary = len(bytes.TrimSpace(out)) == 0
+				if atBoundary {
 					_ = flusher.Flush() // 이벤트 끝(빈 줄)
 				}
 			}

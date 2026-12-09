@@ -38,7 +38,8 @@ const periodSelect = (value) => select([['', t('limits.periodNone')], ['1d', t('
 
 const BODY_LOGGING = 'store_prompts_in_spend_logs'
 // [칸 이름, 최솟값, 최댓값, 정수만]. 범위는 서버 검사(inference/routersettings.go)와 같다
-const ROUTER_NUMBERS = [['num_retries', 0, 10, true], ['retry_after', 0, 60, false], ['allowed_fails', 0, null, true], ['cooldown_time', 0, null, false]]
+const ROUTER_NUMBERS = [['num_retries', 0, 10, true], ['retry_after', 0, 60, false], ['allowed_fails', 0, null, true], ['cooldown_time', 0, null, false],
+  ['sse_keepalive_ping_interval_seconds', 0, null, false]]
 
 /** 칸이 비었으면 null(기본값으로 되돌린다). 범위를 벗어나면 저장하지 않는다 */
 function readRouterNumber({ name, min, max, whole, input }) {
@@ -79,6 +80,7 @@ async function generalSettings(card) {
     el('div', { class: 'row' }, numberField(numbers[0]), numberField(numbers[1])),
     el('div', { class: 'row' }, numberField(numbers[2]), numberField(numbers[3])),
     field(t('general.fallbacks'), fallbacks, t('general.fallbacksHint')),
+    numberField(numbers[4]),
     saveButton(() => {
       const routerSettings = Object.fromEntries(numbers.map((n) => [n.name, readRouterNumber(n)]))
       const rules = parseFallbacks(fallbacks.value)

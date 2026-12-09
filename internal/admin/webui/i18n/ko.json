@@ -297,6 +297,8 @@
   "general.cooldown_timeHint": "실패한 배포를 빼 두는 시간. 같은 모델에 배포가 둘 이상일 때만 적용. 기본 5",
   "general.fallbacks": "폴백 모델",
   "general.fallbacksHint": "한 줄에 \"모델 = 폴백1, 폴백2\". 모델이 끝내 실패하면 차례로 넘깁니다. 모델 자리에 * 를 쓰면 모든 모델",
+  "general.sse_keepalive_ping_interval_seconds": "스트림 keepalive 간격(초)",
+  "general.sse_keepalive_ping_interval_secondsHint": "스트림 요청이 모델의 첫 응답을 기다리는 동안 이 간격마다 빈 신호를 보내, 앞단 프록시(nginx 기본 60초)가 연결을 끊지 않게 합니다. 켜면 응답을 먼저 열기 때문에 그 뒤에 난 오류는 HTTP 상태가 아니라 스트림 안의 오류로 갑니다. 비우거나 0 이면 끔(기본). 모델 배포의 keepalive_seconds 가 모두 같으면 그 값이 먼저입니다",
   "general.invalidNumber": "{field} 값이 허용 범위를 벗어났습니다",
   "general.fallbackInvalid": "폴백 줄을 읽지 못했습니다: {line}",
   "settings.ipTitle": "IP 허용 목록",

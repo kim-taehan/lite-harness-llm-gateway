@@ -223,7 +223,7 @@ func TestRouterSettings_DashboardReadsAndSavesLikeLitellm(t *testing.T) {
 		t.Errorf("기본값 = %v", defaults)
 	}
 	settings := api.ok("GET", "/router/settings", nil)
-	if settings["source"].(map[string]any)["num_retries"] != "default" || len(settings["fields"].([]any)) != 6 {
+	if settings["source"].(map[string]any)["num_retries"] != "default" || len(settings["fields"].([]any)) != 7 {
 		t.Errorf("router/settings = %v", settings)
 	}
 
