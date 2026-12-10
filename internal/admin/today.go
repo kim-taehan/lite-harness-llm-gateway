@@ -61,9 +61,9 @@ func (h *Handlers) today(w http.ResponseWriter, r *http.Request) {
 	}
 	// 오늘이면 시간 칸 24개, 그보다 길면 날짜 칸. 한도(tpd_limit)는 하루 단위라 기간이 길어도 하루 값을 준다
 	since := dayStart.AddDate(0, 0, -(days - 1))
-	bucketSize, buckets := time.Hour, 24
+	slots := todaySlots{since: since, size: time.Hour, count: 24, unit: "hour"}
 	if days > 1 {
-		bucketSize, buckets = 24*time.Hour, days
+		slots.size, slots.count, slots.unit = 24*time.Hour, days, "day"
 	}
 	var scope *limits.LogScope
 	if !p.CanViewAll() {
@@ -87,59 +87,86 @@ func (h *Handlers) today(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var total todaySum
-	slots := make([]todaySum, buckets)
-	users, teams, keys, models := map[string]*todaySum{}, map[string]*todaySum{}, map[string]*todaySum{}, map[string]*todaySum{}
-	for _, tr := range rows {
-		sumInto(teams, tr.TeamID, tr) // 팀 합계는 팀원 모두의 요청이다
-		// 그 밖의 합계는 볼 수 있는 사람의 것만: 일반 사용자는 자기 요청만
-		if scope != nil && (tr.UserID == nil || *tr.UserID != p.UserID) {
-			continue
-		}
-		total.add(tr)
-		if i := int(tr.Hour.Sub(since) / bucketSize); i >= 0 && i < buckets {
-			slots[i].add(tr)
-		}
-		sumInto(users, tr.UserID, tr)
-		sumInto(keys, tr.KeyToken, tr)
-		model := tr.Model
-		sumInto(models, &model, tr)
+	var onlyUser *string
+	if scope != nil {
+		onlyUser = &p.UserID
 	}
-	series := make([]row, buckets)
-	for i := range slots {
-		series[i] = row{"start": since.Add(time.Duration(i) * bucketSize), "tokens": slots[i].tokens, "requests": slots[i].requests}
-	}
+	sums := sumToday(rows, slots, onlyUser)
 
-	userRows, err := h.todayUsers(r, users)
+	userRows, err := h.todayUsers(r, sums.users)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
 	}
-	teamRows, err := h.todayTeams(r, teams, scope)
+	teamRows, err := h.todayTeams(r, sums.teams, scope)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
 	}
-	keyRows, err := h.todayKeys(r, keys)
+	keyRows, err := h.todayKeys(r, sums.keys)
 	if err != nil {
 		h.internalError(w, r, err)
 		return
-	}
-	modelRows := make([]row, 0, len(models))
-	for _, name := range slices.Sorted(maps.Keys(models)) {
-		modelRows = append(modelRows, models[name].row(row{"model": name}))
-	}
-	unit := "hour"
-	if days > 1 {
-		unit = "day"
 	}
 	core.WriteJSON(w, http.StatusOK, row{
 		"days": days, "since": since, "resets_at": dayStart.Add(24 * time.Hour), "now": now,
-		"totals":          total.row(row{"users": len(users)}),
+		"totals":          sums.total.row(row{"users": len(sums.users)}),
 		"previous_tokens": previous,
-		"unit":            unit, "series": series,
-		"users": userRows, "teams": teamRows, "keys": keyRows, "models": modelRows,
+		"unit":            slots.unit, "series": sums.series(slots),
+		"users": userRows, "teams": teamRows, "keys": keyRows, "models": sums.modelRows(),
 	})
+}
+
+// todaySlots 는 그래프 칸이다. 오늘이면 시간 칸 24개, 그보다 길면 날짜 칸
+type todaySlots struct {
+	since time.Time
+	size  time.Duration
+	count int
+	unit  string // "hour"·"day"
+}
+
+// todayTotals 는 기간의 행을 칸·대상별로 합친 것이다
+type todayTotals struct {
+	total                      todaySum
+	slots                      []todaySum
+	users, teams, keys, models map[string]*todaySum
+}
+
+// sumToday 는 행을 합친다. 팀 합계는 팀원 모두의 요청이고, 그 밖의 합계는 onlyUser 가 있으면 그 사람의 요청만 센다
+func sumToday(rows []limits.TodayRow, slots todaySlots, onlyUser *string) todayTotals {
+	t := todayTotals{slots: make([]todaySum, slots.count),
+		users: map[string]*todaySum{}, teams: map[string]*todaySum{}, keys: map[string]*todaySum{}, models: map[string]*todaySum{}}
+	for _, tr := range rows {
+		sumInto(t.teams, tr.TeamID, tr)
+		if onlyUser != nil && (tr.UserID == nil || *tr.UserID != *onlyUser) {
+			continue
+		}
+		t.total.add(tr)
+		if i := int(tr.Hour.Sub(slots.since) / slots.size); i >= 0 && i < slots.count {
+			t.slots[i].add(tr)
+		}
+		sumInto(t.users, tr.UserID, tr)
+		sumInto(t.keys, tr.KeyToken, tr)
+		model := tr.Model
+		sumInto(t.models, &model, tr)
+	}
+	return t
+}
+
+func (t todayTotals) series(slots todaySlots) []row {
+	series := make([]row, len(t.slots))
+	for i, s := range t.slots {
+		series[i] = row{"start": slots.since.Add(time.Duration(i) * slots.size), "tokens": s.tokens, "requests": s.requests}
+	}
+	return series
+}
+
+func (t todayTotals) modelRows() []row {
+	out := make([]row, 0, len(t.models))
+	for _, name := range slices.Sorted(maps.Keys(t.models)) {
+		out = append(out, t.models[name].row(row{"model": name}))
+	}
+	return out
 }
 
 // tpdLimits 는 대상별 하루 토큰 한도다. 없으면 맵에 없다

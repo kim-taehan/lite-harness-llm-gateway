@@ -6,8 +6,6 @@ import (
 	"errors"
 	"net/http"
 	"slices"
-	"strconv"
-	"strings"
 
 	"llm-gateway/internal/auth"
 	"llm-gateway/internal/core"
@@ -274,7 +272,7 @@ func (h *Handlers) resetTeamMemberSpend(w http.ResponseWriter, r *http.Request) 
 	}
 	// litellm 처럼 사용액보다 큰 값으로는 바꿀 수 없다
 	if *req.ResetTo < 0 || *req.ResetTo > policy.Spend {
-		detailError(400, "reset_to must be >= 0 and <= current spend ("+pyFloat(policy.Spend)+")").Write(w)
+		detailError(400, "reset_to must be >= 0 and <= current spend ("+core.PyFloat(policy.Spend)+")").Write(w)
 		return
 	}
 	previous, err := h.limits.SetSpend(ctx, limits.ScopeTeamMember, target, *req.ResetTo)
@@ -283,15 +281,6 @@ func (h *Handlers) resetTeamMemberSpend(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, row{"team_id": teamID, "user_id": userID, "spend": *req.ResetTo, "previous_spend": previous, "max_budget": policy.MaxBudget})
-}
-
-// pyFloat 는 파이썬 float 문자열이다(0 은 "0.0"). litellm 문구에 그대로 들어간다
-func pyFloat(v float64) string {
-	text := strconv.FormatFloat(v, 'f', -1, 64)
-	if !strings.Contains(text, ".") {
-		text += ".0"
-	}
-	return text
 }
 
 func (h *Handlers) memberPolicy(ctx context.Context, target string) (limits.Policy, error) {

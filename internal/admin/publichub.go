@@ -61,7 +61,7 @@ func (h *Handlers) publicModelHub(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, row{
 		"data":  pageOf(rows, (page-1)*size, size),
 		"links": row{"self": r.URL.RequestURI(), "first": r.URL.RequestURI(), "last": r.URL.RequestURI(), "next": nil, "prev": nil},
-		"meta":  row{"page": page, "page_size": size, "total_count": total, "total_pages": (total + size - 1) / size},
+		"meta":  row{"page": page, "page_size": size, "total_count": total, "total_pages": totalPages(int64(total), size)},
 	})
 }
 

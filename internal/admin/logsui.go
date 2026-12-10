@@ -88,7 +88,7 @@ func (h *Handlers) spendLogsUI(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	body := row{"data": data, "total": total, "page": page, "page_size": pageSize, "total_pages": (total + pageSize - 1) / pageSize,
+	body := row{"data": data, "total": total, "page": page, "page_size": pageSize, "total_pages": totalPages(int64(total), pageSize),
 		"total_is_capped": total >= limits.MaxLogTotal}
 	if grouped {
 		var next any
@@ -405,7 +405,7 @@ func (h *Handlers) sessionLogs(w http.ResponseWriter, r *http.Request) {
 		h.internalError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row{"data": data, "total": total, "page": page, "page_size": pageSize, "total_pages": (total + pageSize - 1) / pageSize})
+	core.WriteJSON(w, http.StatusOK, row{"data": data, "total": total, "page": page, "page_size": pageSize, "total_pages": totalPages(int64(total), pageSize)})
 }
 
 var spendLogFacetParams = []string{"filter[startTime][gte]", "filter[startTime][lte]", "q", "page", "page_size"}

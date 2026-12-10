@@ -298,7 +298,7 @@ func (h *Handlers) modelInfoV2(w http.ResponseWriter, r *http.Request) {
 		data = append(data, deploymentRow(d))
 	}
 	core.WriteJSON(w, http.StatusOK, row{"data": data, "total_count": total, "current_page": page,
-		"total_pages": (total + size - 1) / size, "size": size})
+		"total_pages": totalPages(int64(total), size), "size": size})
 }
 
 // modelInfoV1 은 GET /v1/model/info 다. litellm_model_id 가 있으면 그 배포 하나만
