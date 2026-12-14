@@ -133,9 +133,11 @@ func (c *bodyCapture) setResponse(data []byte) {
 	c.response = marshalOrEmpty(clipStrings(v))
 }
 
-// setError 는 게이트웨이가 응답 대신 돌려준 오류다(가드레일이 막은 응답). 막힌 내용은 남기지 않는다
+// setError 는 게이트웨이가 응답 대신 돌려준 오류다(가드레일이 막은 응답). 막힌 내용은 남기지 않는다.
+// 스트림 도중에 막혔으면 그때까지 받은 청크도 버린다
 func (c *bodyCapture) setError(e core.ProxyError) {
 	c.response = marshalOrEmpty(map[string]any{"error": map[string]any{"message": e.Message, "type": e.Type, "code": fmt.Sprint(e.Status)}})
+	c.stream = nil
 }
 
 // addChunk 는 스트림 이벤트 하나(data: 뒤의 JSON)다

@@ -80,7 +80,7 @@ type relayRequest struct {
 	// 요청 본문의 disable_fallbacks·mock_testing_fallbacks(litellm 과 같은 이름)
 	disableFallbacks bool
 	mockFallbacks    bool
-	// guardrails 는 이 요청에 적용된 가드레일이다. 스트림이 아닌 응답은 이 가운데 post_call 로 검사한다(스트림은 검사하지 않는다)
+	// guardrails 는 이 요청에 적용된 가드레일이다. 응답은 이 가운데 post_call 로 검사한다(스트림은 Chat Completions 만. litellm 과 같다)
 	guardrails []*Guardrail
 	sessionID  string // 요청이 밝힌 대화 id(session.go). 없으면 빈 문자열
 }
@@ -127,7 +127,11 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 		h.relayWhole(w, resp, x, api, req.guardrails)
 		return
 	}
-	h.relayStream(w, r, resp, x, clientWantsUsage, streamKeepalive(globalKeepalive, x.deployment))
+	var guard *streamGuard
+	if api == apiChat {
+		guard = newStreamGuard(req.guardrails)
+	}
+	h.relayStream(w, r, resp, x, clientWantsUsage, streamKeepalive(globalKeepalive, x.deployment), guard)
 }
 
 // writeFailure 는 모든 시도가 실패했을 때의 응답이다. 업스트림이 오류로 답했으면 그 본문을 그대로, 아니면 게이트웨이 문구로 답한다
@@ -249,8 +253,9 @@ func (h *Handlers) relayWhole(w http.ResponseWriter, resp *http.Response, x *exc
 }
 
 // relayStream 은 SSE 를 줄 단위로 읽어 바로 쓰고 이벤트마다 내보낸다. 모아서 보내지 않는다(설계 4.4).
-// keepalive 가 있으면 업스트림이 그 시간 동안 조용할 때 이벤트 사이에 ": ping" 을 끼운다
-func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *http.Response, x *exchange, clientWantsUsage bool, keepalive time.Duration) {
+// keepalive 가 있으면 업스트림이 그 시간 동안 조용할 때 이벤트 사이에 ": ping" 을 끼운다.
+// guard 가 있으면 모델이 쓴 글을 가려 보내고, 막아야 하면 업스트림을 끊고 오류 이벤트로 끝낸다
+func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *http.Response, x *exchange, clientWantsUsage bool, keepalive time.Duration, guard *streamGuard) {
 	h.setLitellmHeaders(w.Header(), x, nil) // 비용은 스트림이 끝나야 알므로 싣지 않는다
 	startSSE(w)
 	flusher := http.NewResponseController(w)
@@ -273,7 +278,12 @@ func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *htt
 			continue
 		}
 		if len(line) > 0 {
-			out, keep := h.streamLine(line, x, clientWantsUsage)
+			out, keep, blocked := h.streamLine(line, x, clientWantsUsage, guard)
+			if blocked != nil {
+				h.blockStream(w, x, blocked)
+				_ = flusher.Flush()
+				return // defer 가 업스트림 본문을 닫아 업스트림도 끊긴다
+			}
 			switch {
 			case !keep:
 				skipBlank = true // 걸러 낸 이벤트의 끝 빈 줄도 보내지 않는다
@@ -305,11 +315,12 @@ func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *htt
 	}
 }
 
-// streamLine 은 SSE 한 줄을 고친다: model 을 요청 이름으로, usage 를 기록한다. keep=false 면 보내지 않는다(클라이언트가 원하지 않은 usage 청크)
-func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool) ([]byte, bool) {
+// streamLine 은 SSE 한 줄을 고친다: model 을 요청 이름으로, usage 를 기록하고, guard 가 있으면 모델이 쓴 글을 가린다.
+// keep=false 면 보내지 않는다(클라이언트가 원하지 않은 usage 청크). 가드레일이 막으면 BlockedError 다
+func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, guard *streamGuard) ([]byte, bool, *BlockedError) {
 	payload, ok := bytes.CutPrefix(line, []byte("data: "))
 	if !ok || bytes.HasPrefix(payload, []byte("[DONE]")) {
-		return line, true
+		return line, true, nil
 	}
 	payload = bytes.TrimRight(payload, "\r\n")
 	var chunk struct {
@@ -321,6 +332,13 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool) (
 		} `json:"response"` // Responses 의 response.completed 이벤트
 	}
 	if json.Unmarshal(payload, &chunk) == nil {
+		if guard != nil && len(chunk.Choices) > 0 {
+			filtered, blocked := guard.filter(payload)
+			if blocked != nil {
+				return nil, false, blocked
+			}
+			payload = filtered
+		}
 		if x.capture != nil {
 			x.capture.addChunk(payload)
 		}
@@ -337,11 +355,24 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool) (
 		if chunk.Usage != nil {
 			x.usage = chunk.Usage
 			if len(chunk.Choices) == 0 && !clientWantsUsage {
-				return nil, false
+				return nil, false, nil
 			}
 		}
 	}
-	return append(append([]byte("data: "), withModel(payload, x.model)...), '\n'), true
+	return append(append([]byte("data: "), withModel(payload, x.model)...), '\n'), true, nil
+}
+
+// blockStream 은 가드레일이 스트림 도중에 막았을 때다. 응답은 이미 200 으로 열렸으므로 litellm 처럼 오류를 이벤트로 보내고 끝낸다.
+// 걸린 글은 오류에 싣지 않는다
+func (h *Handlers) blockStream(w http.ResponseWriter, x *exchange, blocked *BlockedError) {
+	x.fail(400, "guardrail_blocked")
+	h.guardrails.blocked(blocked.Guardrail, blocked.Mode)
+	e := blocked.ProxyError()
+	if x.capture != nil {
+		x.capture.setError(e)
+	}
+	event, _ := json.Marshal(e.Body()) // 문자열·숫자로만 된 값이라 실패하지 않는다
+	_, _ = w.Write(append(append([]byte("data: "), event...), "\n\ndata: [DONE]\n\n"...))
 }
 
 // record 는 사용량을 채널에 넣는다. 끊긴 요청도 그때까지의 부분 사용량을 남긴다(설계 4.2)

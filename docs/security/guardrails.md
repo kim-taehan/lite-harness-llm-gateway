@@ -17,13 +17,23 @@ BLOCK 은 가리기 전의 글로 **먼저 모두** 본다(앞의 가리기 규�
 |---|---|
 | `pre_call` | 업스트림에 보내기 전 요청. 채팅 `messages`(문자열·`text` 조각), Responses `input`·`instructions`, Embeddings `input` |
 | `during_call` | `pre_call` 과 같게 처리한다(요청을 먼저 검사) |
-| `post_call` | **스트림이 아닌** 응답의 모델이 쓴 글(채팅 `choices[].message.content`, Responses `output[].content[].text`). 막으면 400 이고 **토큰은 이미 썼으므로 사용량에는 남는다**(`error_code=guardrail_blocked`) |
+| `post_call` | 응답의 모델이 쓴 글. 스트림이 아니면 채팅 `choices[].message.content`, Responses `output[].content[].text` 를 보고, 막으면 400 이다. 스트림은 채팅의 `delta.content` 를 본다(아래). 어느 쪽이든 **토큰은 이미 썼으므로 사용량에는 남는다**(`error_code=guardrail_blocked`) |
+
+### 스트림 응답 (`post_call`)
+
+litellm 의 `litellm_content_filter` 스트림 검사와 같은 방식이다.
+
+- choice 마다 받은 글을 쌓아 청크가 올 때마다 다시 검사한다. 그래서 `admin@corp.local` 이 여러 청크로 쪼개져 와도 가린다.
+- 가린 뒤에 보내려고 **끝 50글자를 붙잡아 둔다.** `post_call` 가드레일이 걸린 스트림은 글이 50글자만큼 늦게 나가고, `finish_reason` 이 든 마지막 청크에서 남은 글을 모두 보낸다. `finish_reason` 없이 끝나는 업스트림이면 붙잡아 둔 글이 나가지 않는다(OpenAI 호환 서버는 보낸다).
+- 쌓인 글이 1024글자를 넘으면 이미 보낸 앞부분을 잘라 끝 512글자만 남긴다(자른 곳에 매치가 걸치면 다음에 다시 해 본다). 512글자보다 긴 매치가 자른 곳에 걸치면 놓칠 수 있다.
+- **막으면** 업스트림을 끊고 `data: {"error":{…}}`(스트림이 아닌 400 과 같은 본문, `code: "400"`)와 `data: [DONE]` 을 보내 끝낸다. 응답은 이미 200 으로 열렸기 때문이다(litellm 도 같다). 그때까지 보낸 글은 클라이언트에 남는다. 본문 저장을 켰으면 오류만 저장한다.
+- Responses 스트림(`/v1/responses`)은 litellm 처럼 검사하지 않는다.
 
 받지 않는 시점: `logging_only`, MCP, realtime(대응하는 기능이 없다). 만들 때 400 이다.
 
 ## 한계(알고 쓸 것)
 
-- **스트리밍 응답은 검사하지 않는다.** 조각난 글자를 이어 붙여 검사해야 해서 지연·복잡도가 커 1차에서 뺐다. 모델이 쓴 개인정보를 막아야 하면 스트림을 쓰지 않게 앞단에서 정한다. 질문 검사는 스트림 요청에도 적용된다.
+- **Responses 스트림의 응답은 검사하지 않는다**(litellm 과 같다). 채팅 스트림은 검사한다(위). 질문 검사는 모든 스트림 요청에 적용된다.
 - **정규식·금지어만 잡는다.** 사람 이름·주소처럼 형식이 없는 개인정보는 못 잡는다(Presidio 같은 언어 모델 기반 도구가 필요하다. 연동하지 않았다).
 - 도구 호출(`tool_calls`)의 인자와 이미지는 검사하지 않는다. 시스템 메시지는 검사한다.
 - 위험 주제 카테고리(`categories`)는 받지 않는다(영어 키워드 목록이라 사내에 맞지 않는다). 만들 때 400 이다.

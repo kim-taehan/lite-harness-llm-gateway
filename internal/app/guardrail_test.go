@@ -22,7 +22,8 @@ func replyingUpstream(t *testing.T, reply string) (*httptest.Server, *upstreamLo
 		received.add(body)
 		if stream, _ := body["stream"].(bool); stream {
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprintf(w, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\ndata: [DONE]\n\n", reply)
+			fmt.Fprintf(w, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", reply)
+			fmt.Fprint(w, "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -386,7 +387,7 @@ func TestGuardrail_TeamAdminCannotOptTheTeamOutOfGlobalGuardrails(t *testing.T) 
 	w.expect(w.as("boss", "POST", "/team/update", `{"team_id":"t1","metadata":{"note":"z"}}`), 200, "끄는 설정을 없애는 것은 정책을 조이는 일")
 }
 
-func TestGuardrail_PostCallChecksTheModelAnswerButNotStreams(t *testing.T) {
+func TestGuardrail_PostCallChecksTheModelAnswer(t *testing.T) {
 	upstream, _ := replyingUpstream(t, "문의는 admin@corp.local 로")
 	h, _, pool := testGateway(t)
 	api := apiClient{t: t, h: h}
@@ -417,11 +418,40 @@ func TestGuardrail_PostCallChecksTheModelAnswerButNotStreams(t *testing.T) {
 	if tokens != 3 {
 		t.Errorf("막은 응답의 사용량 = %d 토큰, 3", tokens)
 	}
+}
 
-	// 스트림은 검사하지 않는다(문서에 적은 한계). 스트림이 모델의 글을 그대로 흘린다
+// 스트림도 litellm 처럼 Chat Completions 의 모델 글을 검사한다. 응답은 이미 200 으로 열렸으므로 막으면 오류 이벤트로 끝낸다
+func TestGuardrail_PostCallChecksTheStreamedAnswer(t *testing.T) {
+	upstream, _ := replyingUpstream(t, "문의는 admin@corp.local 로")
+	h, _, pool := testGateway(t)
+	api := apiClient{t: t, h: h}
+	api.ok("POST", "/model/new", map[string]any{"model_name": "m1", "litellm_params": map[string]any{"model": "ollama/x", "api_base": upstream.URL}})
+	key := api.ok("POST", "/key/generate", map[string]any{})["key"].(string)
+	id := api.ok("POST", "/guardrails", contentFilterBody("answer-mask", map[string]any{"default_on": true, "mode": "post_call",
+		"patterns": []any{prebuiltRule("email", "MASK")}}))["guardrail_id"].(string)
+
+	rec := chatText(api, key, "누구에게 문의하나요", map[string]any{"stream": true})
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "[EMAIL_REDACTED]") || strings.Contains(body, "admin@corp.local") ||
+		!strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Errorf("스트림 가리기 = %d %s", rec.Code, body)
+	}
+
+	api.ok("PATCH", "/guardrails/"+id, map[string]any{"litellm_params": map[string]any{"patterns": []any{prebuiltRule("email", "BLOCK")}}})
 	rec = chatText(api, key, "누구에게 문의하나요", map[string]any{"stream": true})
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "admin@corp.local") {
-		t.Errorf("스트림 = %d %s", rec.Code, rec.Body)
+	body = rec.Body.String()
+	if rec.Code != http.StatusOK || strings.Contains(body, "admin@corp.local") ||
+		!strings.Contains(body, `data: {"error":{"code":"400","message":"Content blocked: email pattern detected"`) ||
+		!strings.Contains(body, `"guardrail_mode":"post_call"`) || !strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Errorf("스트림 차단 = %d %s", rec.Code, body)
+	}
+	var blocked int
+	eventually(func() bool {
+		_ = pool.QueryRow(context.Background(), "SELECT count(*) FROM request_log WHERE error_code = 'guardrail_blocked' AND http_status = 400").Scan(&blocked)
+		return blocked > 0
+	})
+	if blocked != 1 {
+		t.Errorf("막은 스트림 기록 = %d, 1", blocked)
 	}
 }
 

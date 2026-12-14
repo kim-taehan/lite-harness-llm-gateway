@@ -33,6 +33,11 @@ func (e ProxyError) Write(w http.ResponseWriter) {
 	for k, v := range e.Headers {
 		w.Header().Set(k, v)
 	}
+	WriteJSON(w, e.Status, e.Body())
+}
+
+// Body 는 응답 본문 {"error":{…}} 이다. 스트림 도중의 오류 이벤트(data: …)도 litellm 처럼 같은 모양을 쓴다
+func (e ProxyError) Body() map[string]any {
 	body := map[string]any{
 		"message": e.Message,
 		"type":    e.Type,
@@ -42,7 +47,7 @@ func (e ProxyError) Write(w http.ResponseWriter) {
 	if len(e.Fields) > 0 {
 		body["provider_specific_fields"] = e.Fields
 	}
-	WriteJSON(w, e.Status, map[string]any{"error": body})
+	return map[string]any{"error": body}
 }
 
 // DetailError 는 FastAPI HTTPException 기본 모양 {"detail": …} 이다
