@@ -43,19 +43,30 @@ func TestChooseDeployment_LowestOrderFirstAndUntriedBeforeTried(t *testing.T) {
 	unordered := deployment("unordered", nil)
 	all := []Deployment{backup, unordered, primary}
 	for range 20 {
-		if got := chooseDeployment(all, map[string]bool{}); got.ID != "primary" {
+		if got := chooseDeployment(all, map[string]bool{}, pick); got.ID != "primary" {
 			t.Fatalf("order 1 이 있으면 그것만 써야 한다: %s", got.ID)
 		}
 	}
-	if got := chooseDeployment(all, map[string]bool{"primary": true}); got.ID != "backup" {
+	if got := chooseDeployment(all, map[string]bool{"primary": true}, pick); got.ID != "backup" {
 		t.Errorf("주 서버가 실패한 뒤에는 다음 order: %s", got.ID)
 	}
-	if got := chooseDeployment(all, map[string]bool{"primary": true, "backup": true, "unordered": true}); got.ID != "primary" {
+	if got := chooseDeployment(all, map[string]bool{"primary": true, "backup": true, "unordered": true}, pick); got.ID != "primary" {
 		t.Errorf("모두 보냈으면 처음 규칙으로 돌아간다: %s", got.ID)
 	}
 	plain := []Deployment{deployment("a", nil), deployment("b", nil)}
-	if got := chooseDeployment(plain, map[string]bool{"a": true}); got.ID != "b" {
+	if got := chooseDeployment(plain, map[string]bool{"a": true}, pick); got.ID != "b" {
 		t.Errorf("실패한 배포를 먼저 피한다: %s", got.ID)
+	}
+}
+
+func TestLeastBusy_FewestInFlightWinsAndTiesGoToTheFirst(t *testing.T) {
+	a, b, c := deployment("a", nil), deployment("b", nil), deployment("c", nil)
+	b.Weight = 100 // least-busy 는 weight 를 보지 않는다
+	if got := leastBusy([]Deployment{a, b, c}, []int64{3, 1, 2}); got.ID != "b" {
+		t.Errorf("가장 적은 배포 = %s, b", got.ID)
+	}
+	if got := leastBusy([]Deployment{a, b, c}, []int64{2, 0, 0}); got.ID != "b" {
+		t.Errorf("같으면 앞의 배포 = %s, b", got.ID)
 	}
 }
 

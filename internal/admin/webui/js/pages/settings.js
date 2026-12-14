@@ -62,7 +62,7 @@ function parseFallbacks(text) {
   })
 }
 
-/** 게이트웨이 동작을 바로 바꾸는 설정(본문 저장·재시도·쿨다운·폴백). 비운 칸은 기본값이다. 다른 인스턴스에는 30초 안에 반영된다 */
+/** 게이트웨이 동작을 바로 바꾸는 설정(본문 저장·라우팅 전략·재시도·쿨다운·폴백). 비운 칸은 기본값이다. 다른 인스턴스에는 30초 안에 반영된다 */
 async function generalSettings(card) {
   const [config, router] = await Promise.all([get('/config/list', { config_type: 'general_settings' }), get('/router/settings')])
   const current = router?.current_values || {}
@@ -72,11 +72,13 @@ async function generalSettings(card) {
     input: el('input', { type: 'number', min: String(min), max: max == null ? null : String(max), step: whole ? '1' : 'any', placeholder: t('general.default'),
       value: router?.source?.[name] === 'db' ? current[name] : null }),
   }))
+  const strategy = select([['simple-shuffle', t('general.strategyShuffle')], ['least-busy', t('general.strategyLeastBusy')]], current.routing_strategy || 'simple-shuffle')
   const fallbacks = el('textarea', { rows: '3', class: 'mono', placeholder: 'gpt-4o = gpt-4o-mini, llama3:8b',
     value: (current.fallbacks || []).flatMap((rule) => Object.entries(rule).map(([model, targets]) => `${model} = ${targets.join(', ')}`)).join('\n') })
   const numberField = (n) => field(t(`general.${n.name}`), n.input, t(`general.${n.name}Hint`))
   card.replaceChildren(el('h2', {}, t('general.title')), el('p', { class: 'muted' }, t('general.lead')),
     field(t('general.bodyLogging'), bodyLogging, t('general.bodyLoggingHint')),
+    field(t('general.routing_strategy'), strategy, t('general.routing_strategyHint')),
     el('div', { class: 'row' }, numberField(numbers[0]), numberField(numbers[1])),
     el('div', { class: 'row' }, numberField(numbers[2]), numberField(numbers[3])),
     field(t('general.fallbacks'), fallbacks, t('general.fallbacksHint')),
@@ -85,6 +87,7 @@ async function generalSettings(card) {
       const routerSettings = Object.fromEntries(numbers.map((n) => [n.name, readRouterNumber(n)]))
       const rules = parseFallbacks(fallbacks.value)
       routerSettings.fallbacks = rules.length ? rules : null
+      routerSettings.routing_strategy = strategy.value
       return post('/config/update', { general_settings: { [BODY_LOGGING]: bodyLogging.checked }, router_settings: routerSettings })
     }))
 }

@@ -4,7 +4,7 @@
 
 ## 요청 하나가 거치는 순서
 
-1. 부른 모델의 배포 가운데 **쿨다운이 아닌 것**을 고른다. 배포에 `order` 가 있으면 가장 작은 order 의 배포만, 그 안에서는 weight 비율로 고른다.
+1. 부른 모델의 배포 가운데 **쿨다운이 아닌 것**을 고른다. 배포에 `order` 가 있으면 가장 작은 order 의 배포만, 그 안에서는 라우팅 전략(아래)으로 고른다.
 2. 실패하면 오류를 보고 정한다.
    - 408·409·429·5xx·연결 실패: 같은 모델로 **다시 보낸다**(`num_retries` 번까지). 이 요청에서 아직 보내지 않은 배포를 먼저 쓴다.
    - 401·403: 배포가 둘 이상이면 다시 보내고, 하나면 폴백 모델로 넘어간다.
@@ -17,6 +17,20 @@
 응답에는 `x-litellm-attempted-retries`·`x-litellm-attempted-fallbacks` 헤더가 늘 붙는다(litellm 과 같은 이름). 가드레일이 막은 요청과 클라이언트가 끊은 요청은 다시 보내지 않는다.
 
 **스트림**은 업스트림이 성공 상태로 답하기 전(첫 조각 전)의 실패만 다시 보낸다. 글이 나가기 시작한 뒤 끊기면 그대로 끝난다(litellm 의 이어쓰기는 기본 꺼짐이고 우리는 만들지 않았다). 성공 상태로 시작한 뒤 본문 안에서 오류를 보내는 경우도 다시 보내지 않는다(litellm 은 첫 조각을 읽어 본다).
+
+## 라우팅 전략
+
+한 모델에 배포가 여럿일 때 이번 요청을 보낼 배포를 고르는 규칙이다(`routing_strategy`, litellm 과 같은 이름).
+
+| 전략 | 고르는 법 |
+|---|---|
+| `simple-shuffle`(기본) | weight 비율로 무작위 |
+| `least-busy` | 진행 중인 요청이 가장 적은 배포. 같으면 목록 앞의 배포이고 weight 는 보지 않는다(litellm `least_busy.py` 와 같다) |
+
+- **진행 중**은 업스트림에 보낸 때부터 응답을 다 보내거나(스트림이면 끝까지) 실패·끊김까지다. 모델과 배포마다 센다.
+- `GATEWAY_COUNTER_STORE=redis` 면 인스턴스들이 Redis 에서 함께 센다. Redis 장애 동안은 각 인스턴스가 자기 것만 센다(litellm 도 같다).
+- 표시마다 1시간 임대가 있어, 반납 없이 인스턴스가 죽어도 1시간 뒤에는 저절로 지워진다(litellm 의 카운터 TTL 3600초와 같은 길이).
+- litellm 의 `latency-based-routing`·`usage-based-routing(-v2)`·`cost-based-routing`·`lar1`, 라우팅 그룹, 키·팀별 전략은 만들지 않았다. 고르면 501 이다.
 
 ## 쿨다운
 
@@ -35,13 +49,14 @@
 
 | 칸 | 기본값 | 뜻 |
 |---|---|---|
+| `routing_strategy` | `simple-shuffle` | 배포 고르기: `simple-shuffle` 또는 `least-busy`(위 "라우팅 전략") |
 | `num_retries` | 2 | 모델마다 다시 보내는 횟수(0~10) |
 | `retry_after` | 0 | 배포가 하나뿐일 때 다시 보내기 전에 최소로 기다리는 초(0~60) |
 | `allowed_fails` | 3(= 실패율 규칙) | 1분 동안 허용하는 실패 수. 3 이 아니면 실패율 규칙 대신 쓴다 |
 | `cooldown_time` | 5 | 쿨다운 초. 0 은 기본값 |
 | `fallbacks` | 없음 | `[{"모델": ["폴백1", "폴백2"]}, {"*": ["모든 모델의 폴백"]}]`. Fallbacks 탭에서 정한다 |
 
-API 는 litellm 과 같다: 값은 `GET /get/config/callbacks` 의 `router_settings`, 칸 설명과 출처는 `GET /router/settings`, 저장은 `POST /config/update` `{"router_settings": {...}}`. 저장할 때 `null` 인 칸은 기본값으로 되돌린다. 라우팅 전략은 `simple-shuffle`(weight 비율)만 있고, 다른 전략·`timeout`·`retry_policy`·`context_window_fallbacks` 같은 칸에 값을 넣어 저장하면 501 로 거절하고 아무것도 바꾸지 않는다.
+API 는 litellm 과 같다: 값은 `GET /get/config/callbacks` 의 `router_settings`, 칸 설명과 출처는 `GET /router/settings`, 저장은 `POST /config/update` `{"router_settings": {...}}`. 저장할 때 `null` 인 칸은 기본값으로 되돌린다. 라우팅 전략은 `simple-shuffle`·`least-busy` 만 있고, 다른 전략·`timeout`·`retry_policy`·`context_window_fallbacks` 같은 칸에 값을 넣어 저장하면 501 로 거절하고 아무것도 바꾸지 않는다.
 
 배포의 `order` 는 모델 추가·편집 화면의 LiteLLM Params 에 `"order": 1` 처럼 넣는다(작을수록 먼저). order 가 있는 배포가 하나라도 있으면, 가장 작은 order 의 배포가 모두 실패하거나 쿨다운일 때만 다음 order 로 간다. order 가 없는 배포는 order 가 있는 배포가 모두 실패했거나 쿨다운일 때만 쓴다(litellm 은 order 를 따라 넘어갈 때 order 없는 배포를 고르지 않는다).
 

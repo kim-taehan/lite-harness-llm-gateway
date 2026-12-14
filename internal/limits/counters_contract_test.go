@@ -54,6 +54,7 @@ func TestCounterStoreContract(t *testing.T) {
 				{"반납을 두 번 불러도 한 칸만 비운다", contractReleaseIsIdempotent},
 				{"임대가 지난 슬롯은 저절로 비워진다", contractSlotLeaseExpires},
 				{"요청 ctx 가 취소된 뒤에도 반납된다", contractReleaseSurvivesCancel},
+				{"잡혀 있는 슬롯 수를 키마다 센다(반납·임대 만료 반영)", contractHeldSlots},
 			} {
 				t.Run(c.name, func(t *testing.T) { c.run(t, newFixture(t)) })
 			}
@@ -152,6 +153,22 @@ func contractReleaseIsIdempotent(t *testing.T, f counterFixture) {
 	}
 	if _, held, ok := f.store.AcquireSlot(ctx, "conc:k", 2, time.Hour); ok {
 		t.Errorf("반납을 두 번 불러 두 칸이 비었다: held=%d", held)
+	}
+}
+
+func contractHeldSlots(t *testing.T, f counterFixture) {
+	ctx := t.Context()
+	keys := []string{"lb:a", "lb:b", "lb:none"}
+	release, _, _ := f.store.AcquireSlot(ctx, "lb:a", 100, time.Hour)
+	f.store.AcquireSlot(ctx, "lb:a", 100, 10*time.Second)
+	f.store.AcquireSlot(ctx, "lb:b", 100, time.Hour)
+	if got := f.store.HeldSlots(ctx, keys); got[0] != 2 || got[1] != 1 || got[2] != 0 {
+		t.Fatalf("슬롯 수 = %v, [2 1 0]", got)
+	}
+	release()
+	f.advance(11 * time.Second) // 두 번째 슬롯의 임대가 지났다
+	if got := f.store.HeldSlots(ctx, keys); got[0] != 0 || got[1] != 1 {
+		t.Errorf("반납·만료 뒤 슬롯 수 = %v, [0 1 0]", got)
 	}
 }
 

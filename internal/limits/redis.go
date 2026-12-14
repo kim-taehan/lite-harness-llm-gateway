@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -175,6 +176,37 @@ func (r *RedisCounters) acquireSlot(ctx context.Context, key string, limit int64
 		return nil, result[0], false, nil
 	}
 	return r.releaser(context.WithoutCancel(ctx), slotKey, member), result[0], true, nil
+}
+
+// HeldSlots 는 키마다 만료되지 않은 슬롯 수를 한 번의 왕복(pipeline)으로 센다. 실패하면 이 인스턴스의 메모리 카운터로 센다(litellm least-busy 와 같다)
+func (r *RedisCounters) HeldSlots(ctx context.Context, keys []string) []int64 {
+	if r.breaker.allow() {
+		counts, err := r.heldSlots(ctx, keys)
+		if r.settle(ctx, err) {
+			return counts
+		}
+	}
+	return r.fallback.HeldSlots(ctx, keys)
+}
+
+func (r *RedisCounters) heldSlots(ctx context.Context, keys []string) ([]int64, error) {
+	ctx, cancel := context.WithTimeout(ctx, redisOpTimeout)
+	defer cancel()
+	// 점수는 만료 시각이고 만료 시각이 지금과 같으면 만료다(acquireSlotScript 와 같다)
+	notExpired := "(" + strconv.FormatInt(r.now().UnixMilli(), 10)
+	pipe := r.client.Pipeline()
+	cmds := make([]*redis.IntCmd, len(keys))
+	for i, key := range keys {
+		cmds[i] = pipe.ZCount(ctx, "gw:slots:"+key, notExpired, "+inf")
+	}
+	if _, err := pipe.Exec(ctx); err != nil {
+		return nil, err
+	}
+	counts := make([]int64, len(keys))
+	for i, cmd := range cmds {
+		counts[i] = cmd.Val()
+	}
+	return counts, nil
 }
 
 // releaser 는 슬롯을 반납하는 함수다. 요청이 끊긴 뒤에도 불리므로 취소와 무관한 ctx 를 쓴다.

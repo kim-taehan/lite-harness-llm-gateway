@@ -25,14 +25,16 @@ type Handlers struct {
 	bodyLog     *limits.BodyLogging // 요청·응답 본문을 저장할지
 	router      *RouterConfig       // 재시도·쿨다운·폴백 설정
 	cooldowns   *Cooldowns          // 이 인스턴스의 배포 쿨다운
+	inflight    inflightCounter     // 배포마다 진행 중인 요청 수(least-busy). Redis 저장소면 인스턴스들이 함께 센다
 	wait        func(context.Context, time.Duration) error
 	now         func() time.Time
 	logger      *slog.Logger
 }
 
-func NewHandlers(deployments *Deployments, upstream *http.Client, usage usageSink, gate *limits.Gate, guardrails *Guardrails, bodyLog *limits.BodyLogging, router *RouterConfig, now func() time.Time, logger *slog.Logger) *Handlers {
+func NewHandlers(deployments *Deployments, upstream *http.Client, usage usageSink, gate *limits.Gate, guardrails *Guardrails, bodyLog *limits.BodyLogging, router *RouterConfig,
+	inflight inflightCounter, now func() time.Time, logger *slog.Logger) *Handlers {
 	return &Handlers{deployments: deployments, upstream: upstream, usage: usage, gate: gate, guardrails: guardrails, bodyLog: bodyLog, router: router,
-		cooldowns: NewCooldowns(now), wait: waitFor, now: now, logger: logger}
+		cooldowns: NewCooldowns(now), inflight: inflight, wait: waitFor, now: now, logger: logger}
 }
 
 // Routes 는 추론 라우트다. litellm 은 LLM API 라우트를 역할과 무관하게 연다(키만 맞으면). 모델 권한은 핸들러가 본다

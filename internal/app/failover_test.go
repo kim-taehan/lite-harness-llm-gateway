@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -212,6 +213,66 @@ func TestFailover_StreamRetriesBeforeFirstChunk(t *testing.T) {
 	}
 }
 
+// holdingUpstream 은 스트림 요청을 클라이언트가 끊을 때까지 붙들고 있는 업스트림이다. 받은 스트림 수를 세고 받을 때마다 started 로 알린다
+func holdingUpstream(t *testing.T, started chan<- struct{}) (*httptest.Server, *atomic.Int64) {
+	t.Helper()
+	var streams atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		streams.Add(1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"}}]}\n\n"))
+		w.(http.Flusher).Flush()
+		started <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &streams
+}
+
+func TestRouting_LeastBusySendsToTheDeploymentWithFewestOpenRequests(t *testing.T) {
+	h, _, _ := testGateway(t)
+	api := apiClient{t: t, h: h}
+	started := make(chan struct{}, 4)
+	first, firstStreams := holdingUpstream(t, started)
+	second, secondStreams := holdingUpstream(t, started)
+	addRoutedDeployment(api, "m1", first.URL, nil)
+	addRoutedDeployment(api, "m1", second.URL, nil)
+	routerUpdate(t, api, map[string]any{"routing_strategy": "least-busy"})
+	key := api.ok("POST", "/key/generate", map[string]any{})["key"].(string)
+
+	// open 은 응답이 끝나지 않는 스트림 요청을 열고, 끊는 함수를 돌려준다
+	open := func() (hangUp func()) {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"m1","stream":true,"messages":[{"role":"user","content":"hi"}]}`)).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+key)
+			h.ServeHTTP(httptest.NewRecorder(), req)
+		}()
+		<-started
+		return func() { cancel(); <-done }
+	}
+
+	hangUpFirst := open()
+	freed := firstStreams // 첫 요청을 받은 배포. 아래에서 그 요청을 끊어 비운다
+	if secondStreams.Load() == 1 {
+		freed = secondStreams
+	}
+	hangUpSecond := open()
+	defer hangUpSecond()
+	if firstStreams.Load() != 1 || secondStreams.Load() != 1 {
+		t.Fatalf("바쁜 배포를 피하지 않았다: %d / %d", firstStreams.Load(), secondStreams.Load())
+	}
+	// 끝난 요청의 진행 중 표시는 지워지므로 다음 요청은 비어 있는 그 배포로 간다
+	hangUpFirst()
+	hangUpThird := open()
+	defer hangUpThird()
+	if freed.Load() != 2 {
+		t.Errorf("비워진 배포로 가지 않았다: %d / %d", firstStreams.Load(), secondStreams.Load())
+	}
+}
+
 func TestRouterSettings_DashboardReadsAndSavesLikeLitellm(t *testing.T) {
 	h, _, pool := testGateway(t)
 	api := apiClient{t: t, h: h}
@@ -223,7 +284,8 @@ func TestRouterSettings_DashboardReadsAndSavesLikeLitellm(t *testing.T) {
 		t.Errorf("기본값 = %v", defaults)
 	}
 	settings := api.ok("GET", "/router/settings", nil)
-	if settings["source"].(map[string]any)["num_retries"] != "default" || len(settings["fields"].([]any)) != 7 {
+	if settings["source"].(map[string]any)["num_retries"] != "default" || len(settings["fields"].([]any)) != 7 ||
+		settings["routing_strategy_descriptions"].(map[string]any)["least-busy"] != "Routes to the deployment with the lowest number of ongoing requests." {
 		t.Errorf("router/settings = %v", settings)
 	}
 
@@ -246,7 +308,7 @@ func TestRouterSettings_DashboardReadsAndSavesLikeLitellm(t *testing.T) {
 	}
 
 	// 지원하지 않는 전략·틀린 값은 아무것도 바꾸지 않는다. null 은 기본값으로 되돌린다
-	if status, body := api.do("POST", "/config/update", map[string]any{"router_settings": map[string]any{"routing_strategy": "least-busy", "num_retries": 5}}); status != 501 {
+	if status, body := api.do("POST", "/config/update", map[string]any{"router_settings": map[string]any{"routing_strategy": "latency-based-routing", "num_retries": 5}}); status != 501 {
 		t.Errorf("다른 전략 = %d %v", status, body)
 	}
 	if status, body := api.do("POST", "/config/update", map[string]any{"router_settings": map[string]any{"num_retries": -1}}); status != 400 {

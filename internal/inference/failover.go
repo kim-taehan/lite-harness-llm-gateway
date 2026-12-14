@@ -118,11 +118,13 @@ func (h *Handlers) tryModel(ctx context.Context, req relayRequest, x *exchange, 
 				return nil, nil, err
 			}
 		}
-		d := chooseDeployment(candidates, tried)
+		d := chooseDeployment(candidates, tried, h.picker(ctx, s.RoutingStrategy, model))
 		tried[d.ID] = true
 		x.deployment, x.model = d, model
+		leave := h.enter(ctx, s.RoutingStrategy, model, d)
 		resp, outcome := h.attempt(ctx, req, d)
 		if ctx.Err() != nil {
+			leave()
 			if resp != nil {
 				resp.Body.Close()
 			}
@@ -132,8 +134,10 @@ func (h *Handlers) tryModel(ctx context.Context, req relayRequest, x *exchange, 
 			h.cooldowns.record(d.ID, len(group), outcome, s)
 		}
 		if !outcome.failed() {
+			x.leaveDeployment = leave // 응답을 다 보낸 뒤 relay 가 부른다
 			return resp, nil, nil
 		}
+		leave()
 		last = failureFrom(resp, outcome, model)
 		last.step = nextAfter(outcome, len(group))
 		if outcome.internal {
@@ -199,8 +203,8 @@ func retryDelay(last *upstreamFailure, groupSize, attempt int, s RouterSettings)
 }
 
 // chooseDeployment 는 이번에 보낼 배포다. 이 요청에서 아직 보내지 않은 배포를 먼저 쓰고(litellm 의 재시도 제외),
-// order 가 있는 배포가 있으면 가장 작은 order 의 배포만 쓴다(litellm get_order_filtered_deployments). 그 안에서는 weight 로 고른다
-func chooseDeployment(candidates []Deployment, tried map[string]bool) Deployment {
+// order 가 있는 배포가 있으면 가장 작은 order 의 배포만 쓴다(litellm get_order_filtered_deployments). 그 안에서는 라우팅 전략(choose)으로 고른다
+func chooseDeployment(candidates []Deployment, tried map[string]bool, choose func([]Deployment) Deployment) Deployment {
 	pool := make([]Deployment, 0, len(candidates))
 	for _, d := range candidates {
 		if !tried[d.ID] {
@@ -225,7 +229,7 @@ func chooseDeployment(candidates []Deployment, tried map[string]bool) Deployment
 		}
 		pool = ordered
 	}
-	return pick(pool)
+	return choose(pool)
 }
 
 // orderOf 는 배포의 order 다. 대시보드는 litellm_params 에 넣고(우리는 extra_params 에 그대로 둔다), API 로 만든 배포는 model_info 에 둘 수 있다

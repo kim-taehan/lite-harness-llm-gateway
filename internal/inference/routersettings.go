@@ -33,24 +33,25 @@ const (
 const KeepaliveSettingKey = "sse_keepalive_ping_interval_seconds"
 
 // RouterSettingKeys 는 우리가 저장하는 router_settings 칸이다(화면에 내는 순서)
-var RouterSettingKeys = []string{"num_retries", "retry_after", "allowed_fails", "cooldown_time", "fallbacks", KeepaliveSettingKey}
+var RouterSettingKeys = []string{"routing_strategy", "num_retries", "retry_after", "allowed_fails", "cooldown_time", "fallbacks", KeepaliveSettingKey}
 
 // ErrRouterSettingInvalid 는 값의 모양이 틀린 설정이다. 메시지에 칸 이름이 있다
 var ErrRouterSettingInvalid = errors.New("라우터 설정 값이 올바르지 않다")
 
 // RouterSettings 는 지금 적용되는 값이다(저장하지 않은 칸은 litellm 기본값)
 type RouterSettings struct {
-	NumRetries   int
-	RetryAfter   time.Duration
-	AllowedFails *int // nil 이면 실패율 규칙(1분 5건 이상 중 50% 초과)을 쓴다
-	CooldownTime time.Duration
-	Fallbacks    []map[string][]string // [{"모델": ["폴백1", "폴백2"]}], "*" 는 모든 모델
+	RoutingStrategy string // routing.go 의 전략 이름
+	NumRetries      int
+	RetryAfter      time.Duration
+	AllowedFails    *int // nil 이면 실패율 규칙(1분 5건 이상 중 50% 초과)을 쓴다
+	CooldownTime    time.Duration
+	Fallbacks       []map[string][]string // [{"모델": ["폴백1", "폴백2"]}], "*" 는 모든 모델
 	// Keepalive 는 스트림 요청이 업스트림 첫 응답을 기다리는 동안 SSE 주석을 보내는 간격이다. 0 이면 끈다(litellm 기본값)
 	Keepalive time.Duration
 }
 
 func defaultRouterSettings() RouterSettings {
-	return RouterSettings{NumRetries: defaultNumRetries, CooldownTime: time.Duration(defaultCooldownTime * float64(time.Second))}
+	return RouterSettings{RoutingStrategy: strategySimpleShuffle, NumRetries: defaultNumRetries, CooldownTime: time.Duration(defaultCooldownTime * float64(time.Second))}
 }
 
 // fallbacksFor 는 model 의 폴백 모델이다. 그 모델의 줄이 없으면 "*" 줄을 쓴다. 최대 defaultMaxFallbacks 개다
@@ -132,7 +133,7 @@ func (c *RouterConfig) Effective(ctx context.Context) (map[string]any, error) {
 	if settings.Keepalive > 0 {
 		keepalive = settings.Keepalive.Seconds()
 	}
-	return map[string]any{"routing_strategy": "simple-shuffle", "num_retries": settings.NumRetries, "retry_after": settings.RetryAfter.Seconds(),
+	return map[string]any{"routing_strategy": settings.RoutingStrategy, "num_retries": settings.NumRetries, "retry_after": settings.RetryAfter.Seconds(),
 		"allowed_fails": allowedFails, "cooldown_time": settings.CooldownTime.Seconds(), "fallbacks": fallbacks, KeepaliveSettingKey: keepalive}, nil
 }
 
@@ -161,6 +162,13 @@ func (c *RouterConfig) Update(ctx context.Context, changes map[string]any) error
 // parseRouterSettings 는 저장 모양(JSON 객체)을 읽는다. 저장할 때와 읽을 때 같은 검사를 한다
 func parseRouterSettings(raw map[string]any) (RouterSettings, error) {
 	s := defaultRouterSettings()
+	if v, ok := raw["routing_strategy"]; ok {
+		name, _ := v.(string)
+		if _, known := RoutingStrategies[name]; !known {
+			return s, fmt.Errorf("%w: routing_strategy 는 %s 또는 %s 여야 한다", ErrRouterSettingInvalid, strategySimpleShuffle, strategyLeastBusy)
+		}
+		s.RoutingStrategy = name
+	}
 	if v, ok := raw["num_retries"]; ok {
 		n, ok := wholeNumber(v)
 		if !ok || n < 0 || n > maxNumRetries {

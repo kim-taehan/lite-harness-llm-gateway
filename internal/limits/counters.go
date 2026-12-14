@@ -19,6 +19,8 @@ type CounterStore interface {
 	// AcquireSlot 은 동시성 슬롯을 lease 동안 잡는다. 인스턴스가 죽어도 lease 가 지나면 풀린다(설계 7.1).
 	// held 는 잡은 뒤(실패면 잡혀 있던) 슬롯 수다. release 는 요청이 끊긴 뒤에도 불리므로 구현이 ctx 취소와 무관하게 반납해야 한다
 	AcquireSlot(ctx context.Context, key string, limit int64, lease time.Duration) (release func(), held int64, ok bool)
+	// HeldSlots 는 키마다 지금 잡혀 있는(임대가 지나지 않은) 슬롯 수다. 순서는 keys 와 같다
+	HeldSlots(ctx context.Context, keys []string) []int64
 }
 
 // MemoryCounters 는 프로세스 안 카운터다
@@ -72,6 +74,21 @@ func (m *MemoryCounters) Get(_ context.Context, key string, window time.Duration
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.current(key, window).value
+}
+
+func (m *MemoryCounters) HeldSlots(_ context.Context, keys []string) []int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now()
+	counts := make([]int64, len(keys))
+	for i, key := range keys {
+		for _, expires := range m.slots[key] {
+			if now.Before(expires) {
+				counts[i]++
+			}
+		}
+	}
+	return counts
 }
 
 func (m *MemoryCounters) AcquireSlot(_ context.Context, key string, limit int64, lease time.Duration) (func(), int64, bool) {

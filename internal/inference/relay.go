@@ -41,6 +41,8 @@ type exchange struct {
 	permit             *limits.Permit
 	capture            *bodyCapture // 본문 저장을 켰을 때만 있다
 	sessionID          string
+	// leaveDeployment 는 성공한 배포의 진행 중 표시(least-busy)를 지운다. 응답을 다 보내거나 끊긴 뒤 부른다
+	leaveDeployment func()
 }
 
 // upstreamUsage 는 두 모양을 함께 읽는다: Chat Completions·Embeddings(prompt/completion), Responses(input/output)
@@ -98,6 +100,11 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 		w.Header().Set(name, value)
 	}
 	defer func() { h.record(r, x) }()
+	defer func() {
+		if x.leaveDeployment != nil {
+			x.leaveDeployment()
+		}
+	}()
 
 	if h.bodyLog.Enabled(r.Context()) {
 		x.capture = newBodyCapture(api, body, req.requested) // usage 청크를 켜기 전, 클라이언트가 보낸 모습으로 뜬다
