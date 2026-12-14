@@ -1,0 +1,22 @@
+# /etc/systemd/system/llm-gateway.service
+[Unit]
+Description=llm-gateway (LLM 게이트웨이)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=llm-gateway
+Group=llm-gateway
+EnvironmentFile=/etc/llm-gateway/gateway.env
+ExecStart=/opt/llm-gateway/llm-gateway
+Restart=on-failure
+RestartSec=5
+# SIGTERM 뒤 진행 중인 요청을 최대 60초 기다리므로 그보다 길게 준다
+TimeoutStopSec=75
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
