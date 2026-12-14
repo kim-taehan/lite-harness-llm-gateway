@@ -41,12 +41,12 @@ GATEWAY_MASTER_KEY=sk-... GATEWAY_DATABASE_URL=postgres://user:pass@db:5432/gate
 | 패키지 | 책임 |
 |---|---|
 | `cmd/llm-gateway` | 진입점 — `app.Run` 만 부른다 |
-| `internal/app` | 조립: 설정, 모듈 라우트를 권한 검사로 감싸 등록, 기동·정상 종료 |
-| `internal/admin` | litellm 모양 관리 API(팀·사용자·팀원). auth 와 limits 값을 합쳐 응답을 조립한다 |
-| `internal/auth` | 신원: 키 검증, 라우트 권한 검사(`Guard`), 팀·사용자·팀원(`team`·`app_user`·`team_member`) |
-| `internal/limits` | 한도: 키·팀·사용자의 예산·RPM·TPM·동시성 설정(`limit_policy`). 요청 검사는 M3 |
+| `internal/app` | 조립: 설정, 모듈 라우트를 권한 검사로 감싸 등록, CORS·TLS·`/metrics`, 기동·정상 종료 |
+| `internal/admin` | litellm 모양 관리 API(키·팀·사용자·조직·프로젝트·모델·가드레일·사용량·감사 기록 등)와 관리 화면(`webui/`, [docs/webui.md](docs/webui.md)), 빈 응답 라우트(`stubs.go`). auth 와 limits 값을 합쳐 응답을 조립한다. 자기 테이블은 `audit_log` 하나 |
+| `internal/auth` | 신원: 키 검증(캐시), 마스터 키·비밀번호 로그인, Keycloak SSO·JWT, 그룹 매핑, IP 허용 목록, 라우트 권한 검사(`Guard`), 키·사용자·팀·조직·프로젝트·초대 |
+| `internal/inference` | 추론: `/v1/*` 라우트, 모델 배포 선택·failover·쿨다운, SSE 중계·keepalive, 가드레일, 요청·응답 본문 캡처 |
+| `internal/limits` | 한도: 예산·RPM·TPM·TPD·동시성 검사(`limit_policy`), 카운터(메모리·Redis), 사용량 기록(`request_log`)·조회, 예산 리셋·기록 보관 기한 |
 | `internal/core` | 바탕: 라우트 권한 선언(`Route`·`Access`·`Role`), litellm 모양 오류, 헬스, DB(트랜잭션을 ctx 로), 마이그레이션(`migrations/*.sql` 를 실행 파일에 넣는다) |
 | `internal/core/dbtest` | 시험 도우미: 실제 PostgreSQL(docker 또는 `GATEWAY_TEST_DATABASE_URL`)에 시험마다 새 DB |
-| `internal/inference` | 뒤 단계에서 추가 (설계 12장 M3) |
 
 시험은 실제 PostgreSQL 에서 돈다. Docker 가 있으면 `postgres:16-alpine` 을 알아서 띄우고, 없으면 `GATEWAY_TEST_DATABASE_URL` 을 준다.
