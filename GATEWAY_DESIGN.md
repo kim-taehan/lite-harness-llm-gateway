@@ -21,7 +21,7 @@ Python litellm 프록시를 내리고, 폐쇄망용 LLM 게이트웨이를 Go �
 | 항목 | 결정 |
 |---|---|
 | 서버 | Go 표준 `net/http`(1.22+ 패턴 라우팅). 웹 프레임워크는 쓰지 않는다 |
-| 런타임 | Go(`go.mod` 의 `toolchain go1.26.11` 로 고정). `CGO_ENABLED=0` 단일 실행 파일, 재현 가능한 빌드(`build.sh check`). 배포 서버 `deploy-server` 와 같은 관례 |
+| 런타임 | Go(`go.mod` 의 `toolchain go1.26.12` 로 고정). `CGO_ENABLED=0` 단일 실행 파일, 재현 가능한 빌드(`build.sh check`). 배포 서버 `deploy-server` 와 같은 관례 |
 | 의존성 | 표준 라이브러리 우선. 하나 더할 때마다 여기에 이유를 적는다. 지금: `github.com/jackc/pgx/v5`(PostgreSQL 드라이버·커넥션 풀. 표준 `database/sql` 만으로는 드라이버가 없다). `github.com/prometheus/client_golang`(`/metrics` 의 Prometheus 텍스트 형식·히스토그램·Go 런타임 지표를 직접 만들지 않으려고. 지표 이름·라벨 규약을 표준 그대로 따른다). `github.com/redis/go-redis/v9`(Redis 카운터의 Lua 스크립트·연결 관리. RESP 프로토콜과 재연결·타임아웃을 직접 구현하면 위험이 커서 검증된 클라이언트를 쓴다. 사용자 결정 2026-11-27). `golang.org/x/crypto`(scrypt 만. litellm 에서 옮긴 사용자의 비밀번호 해시 `scrypt:…` 를 확인하려고. 표준 라이브러리에 scrypt 가 없고 암호 알고리즘을 직접 짜지 않는다. 로그인에 성공하면 pbkdf2 로 다시 저장한다. 2026-11-30). 시험 전용: `github.com/alicebob/miniredis/v2`(Docker·Redis 없이 Lua 스크립트까지 시험하려고. 실행 파일에는 들어가지 않는다) |
 | DB 접근 | `pgx`(`pgxpool`). 블로킹 모양으로 쓰지만 Go 런타임이 소켓 I/O 를 논블로킹으로 처리한다. 모든 쿼리에 요청 `ctx` 를 넘겨 클라이언트가 끊으면 쿼리도 취소된다. 쓰기는 배치 goroutine 하나가 맡는다 |
 | 사용량 기록 | 요청 후 채널에 넣고 끝낸다. 100건 또는 1초마다 묶어 `request_log` INSERT, `limit_policy.spend` 합산 UPDATE |
