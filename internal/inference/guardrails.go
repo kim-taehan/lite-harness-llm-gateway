@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"llm-gateway/internal/core"
 )
@@ -78,7 +77,7 @@ func (s *Guardrails) Create(ctx context.Context, name string, params, info map[s
 	g, err := scanGuardrail(s.db.Q(ctx).QueryRow(ctx,
 		"INSERT INTO guardrail (guardrail_id, guardrail_name, litellm_params, guardrail_info) VALUES ($1, $2, $3, $4) RETURNING "+guardrailColumns,
 		id, name, params, orEmptyMap(info)))
-	if isUniqueViolation(err) {
+	if core.IsUniqueViolation(err) {
 		return GuardrailRecord{}, ErrGuardrailNameTaken
 	}
 	s.forget()
@@ -96,7 +95,7 @@ func (s *Guardrails) Replace(ctx context.Context, id, name string, params, info 
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return GuardrailRecord{}, ErrGuardrailNotFound
-	case isUniqueViolation(err):
+	case core.IsUniqueViolation(err):
 		return GuardrailRecord{}, ErrGuardrailNameTaken
 	}
 	s.forget()
@@ -105,18 +104,11 @@ func (s *Guardrails) Replace(ctx context.Context, id, name string, params, info 
 
 func (s *Guardrails) Find(ctx context.Context, id string) (GuardrailRecord, error) {
 	g, err := scanGuardrail(s.db.Q(ctx).QueryRow(ctx, "SELECT "+guardrailColumns+" FROM guardrail WHERE guardrail_id = $1", id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return GuardrailRecord{}, ErrGuardrailNotFound
-	}
-	return g, err
+	return g, core.NotFoundAs(err, ErrGuardrailNotFound)
 }
 
 func (s *Guardrails) List(ctx context.Context) ([]GuardrailRecord, error) {
-	rows, err := s.db.Q(ctx).Query(ctx, "SELECT "+guardrailColumns+" FROM guardrail ORDER BY guardrail_name")
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (GuardrailRecord, error) { return scanGuardrail(row) })
+	return core.QueryRows(ctx, s.db, scanGuardrail, "SELECT "+guardrailColumns+" FROM guardrail ORDER BY guardrail_name")
 }
 
 func (s *Guardrails) Delete(ctx context.Context, id string) error {
@@ -126,11 +118,6 @@ func (s *Guardrails) Delete(ctx context.Context, id string) error {
 	}
 	s.forget()
 	return err
-}
-
-func isUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
 // GuardrailChoice 는 요청 하나가 어떤 가드레일을 원하는지다. 호출자의 키·팀 설정과 요청 본문에서 모은다

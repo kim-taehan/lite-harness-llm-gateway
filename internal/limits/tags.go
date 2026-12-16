@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"llm-gateway/internal/core"
 )
@@ -61,20 +60,7 @@ func (s *Tags) Find(ctx context.Context, names []string) (map[string]Tag, error)
 
 // List 는 모든 태그다(이름순)
 func (s *Tags) List(ctx context.Context) ([]Tag, error) {
-	rows, err := s.db.Q(ctx).Query(ctx, "SELECT "+tagColumns+" FROM tag ORDER BY name")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []Tag
-	for rows.Next() {
-		t, err := scanTag(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, t)
-	}
-	return result, rows.Err()
+	return core.QueryRows(ctx, s.db, scanTag, "SELECT "+tagColumns+" FROM tag ORDER BY name")
 }
 
 // Create 는 태그를 만든다. 이미 있으면 ErrTagExists
@@ -85,8 +71,7 @@ func (s *Tags) Create(ctx context.Context, name string, description *string, mod
 	t, err := scanTag(s.db.Q(ctx).QueryRow(ctx,
 		"INSERT INTO tag (name, description, models, created_by, updated_by) VALUES ($1, $2, $3, $4, $4) RETURNING "+tagColumns,
 		name, description, models, nullable(by)))
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if core.IsUniqueViolation(err) {
 		return Tag{}, ErrTagExists
 	}
 	return t, err

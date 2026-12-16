@@ -1,30 +1,8 @@
 package auth
 
 import (
-	"context"
-	"errors"
-
-	"github.com/jackc/pgx/v5"
-
 	"llm-gateway/internal/core"
 )
-
-// queryRows 는 쿼리 결과의 모든 행을 scan 으로 읽는다. 행이 없으면 빈 목록이다
-func queryRows[T any](ctx context.Context, db *core.DB, scan func(pgx.Row) (T, error), sql string, args ...any) ([]T, error) {
-	rows, err := db.Q(ctx).Query(ctx, sql, args...)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
-}
-
-// notFoundAs 는 행이 없다는 pgx 오류를 저장소의 이름 붙은 오류(ErrXNotFound)로 바꾼다. 다른 오류는 그대로다
-func notFoundAs(err, notFound error) error {
-	if errors.Is(err, pgx.ErrNoRows) {
-		return notFound
-	}
-	return err
-}
 
 // Ranking 은 다른 모듈의 표에 있는 값(사용액·예산)으로 정렬할 때 admin 이 만들어 넘기는 순서다
 type Ranking struct {

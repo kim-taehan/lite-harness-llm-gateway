@@ -83,7 +83,7 @@ func (s *Organizations) Create(ctx context.Context, n NewOrganization) (Organiza
 // Find 는 조직 하나다. 없으면 ErrOrganizationNotFound
 func (s *Organizations) Find(ctx context.Context, id string) (Organization, error) {
 	o, err := scanOrganization(s.db.Q(ctx).QueryRow(ctx, "SELECT "+organizationColumns+" FROM organization WHERE organization_id = $1", id))
-	return o, notFoundAs(err, ErrOrganizationNotFound)
+	return o, core.NotFoundAs(err, ErrOrganizationNotFound)
 }
 
 // List 는 조직들이다(만든 순서). 별칭·id 로 거를 수 있다(없으면 전부)
@@ -95,7 +95,7 @@ func (s *Organizations) List(ctx context.Context, id, alias *string) ([]Organiza
 	if alias != nil {
 		lq.Where("organization_alias ILIKE ?", core.LikeContains(*alias))
 	}
-	return queryRows(ctx, s.db, scanOrganization, "SELECT "+organizationColumns+" FROM organization "+lq.Clause()+" ORDER BY created_at, organization_id", lq.Args...)
+	return core.QueryRows(ctx, s.db, scanOrganization, "SELECT "+organizationColumns+" FROM organization "+lq.Clause()+" ORDER BY created_at, organization_id", lq.Args...)
 }
 
 // Update 는 보낸 필드만 바꾼다. 없으면 ErrOrganizationNotFound
@@ -112,7 +112,7 @@ func (s *Organizations) Update(ctx context.Context, id string, patch Organizatio
 		set.Set("metadata", orEmptyMap(patch.Metadata.Or(nil)))
 	}
 	o, err := scanOrganization(s.db.Q(ctx).QueryRow(ctx, "UPDATE organization SET "+set.Assignments()+" WHERE organization_id = $1 RETURNING "+organizationColumns, set.Args...))
-	return o, notFoundAs(err, ErrOrganizationNotFound)
+	return o, core.NotFoundAs(err, ErrOrganizationNotFound)
 }
 
 // Delete 는 조직을 지운다. 팀이 남아 있으면 ErrOrganizationHasTeams 이고 아무것도 지우지 않는다. 지운 id 를 돌려준다

@@ -348,10 +348,7 @@ var errAuditNotFound = errors.New("감사 기록 없음")
 
 func (a *auditLog) find(ctx context.Context, id string) (auditEntry, error) {
 	entry, err := scanAudit(a.db.Q(ctx).QueryRow(ctx, "SELECT "+auditColumns+" FROM audit_log WHERE id = $1", id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return auditEntry{}, errAuditNotFound
-	}
-	return entry, err
+	return entry, core.NotFoundAs(err, errAuditNotFound)
 }
 
 const auditColumns = "id, updated_at, changed_by, changed_by_api_key, action, table_name, object_id, before_value, updated_values"

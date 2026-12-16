@@ -85,7 +85,7 @@ func (s *Projects) Create(ctx context.Context, n NewProject) (Project, error) {
 // Find 는 프로젝트 하나다. 없으면 ErrProjectNotFound
 func (s *Projects) Find(ctx context.Context, id string) (Project, error) {
 	p, err := scanProject(s.db.Q(ctx).QueryRow(ctx, "SELECT "+projectColumns+" FROM project WHERE project_id = $1", id))
-	return p, notFoundAs(err, ErrProjectNotFound)
+	return p, core.NotFoundAs(err, ErrProjectNotFound)
 }
 
 // List 는 프로젝트들이다. teamIDs 가 nil 이면 전부, 아니면 그 팀들의 것만이다(만든 순서)
@@ -94,7 +94,7 @@ func (s *Projects) List(ctx context.Context, teamIDs []string) ([]Project, error
 	if teamIDs != nil {
 		query, args = "SELECT "+projectColumns+" FROM project WHERE team_id = ANY($1) ORDER BY created_at, project_id", []any{teamIDs}
 	}
-	return queryRows(ctx, s.db, scanProject, query, args...)
+	return core.QueryRows(ctx, s.db, scanProject, query, args...)
 }
 
 // IDsOfTeams 는 팀들의 프로젝트 id 다(팀을 지울 때 프로젝트의 한도 행을 함께 치우려고)

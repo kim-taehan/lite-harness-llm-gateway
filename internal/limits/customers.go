@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"llm-gateway/internal/core"
 )
@@ -42,36 +41,19 @@ func scanCustomer(row pgx.Row) (Customer, error) {
 // Find 는 고객 한 명이다. 없으면 ErrCustomerNotFound
 func (s *Customers) Find(ctx context.Context, id string) (Customer, error) {
 	c, err := scanCustomer(s.db.Q(ctx).QueryRow(ctx, "SELECT "+customerColumns+" FROM customer WHERE user_id = $1", id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Customer{}, ErrCustomerNotFound
-	}
-	return c, err
+	return c, core.NotFoundAs(err, ErrCustomerNotFound)
 }
 
 // List 는 모든 고객이다(만든 순서)
 func (s *Customers) List(ctx context.Context) ([]Customer, error) {
-	rows, err := s.db.Q(ctx).Query(ctx, "SELECT "+customerColumns+" FROM customer ORDER BY created_at, user_id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []Customer
-	for rows.Next() {
-		c, err := scanCustomer(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, c)
-	}
-	return result, rows.Err()
+	return core.QueryRows(ctx, s.db, scanCustomer, "SELECT "+customerColumns+" FROM customer ORDER BY created_at, user_id")
 }
 
 // Create 는 고객을 만든다. 이미 있으면 ErrCustomerExists
 func (s *Customers) Create(ctx context.Context, id string, alias *string, blocked bool) (Customer, error) {
 	c, err := scanCustomer(s.db.Q(ctx).QueryRow(ctx,
 		"INSERT INTO customer (user_id, alias, blocked) VALUES ($1, $2, $3) RETURNING "+customerColumns, id, alias, blocked))
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if core.IsUniqueViolation(err) {
 		return Customer{}, ErrCustomerExists
 	}
 	return c, err
@@ -110,20 +92,7 @@ func (s *Customers) SetBlocked(ctx context.Context, ids []string, blocked bool) 
 
 // Blocked 는 지금 차단된 고객들이다
 func (s *Customers) Blocked(ctx context.Context) ([]Customer, error) {
-	rows, err := s.db.Q(ctx).Query(ctx, "SELECT "+customerColumns+" FROM customer WHERE blocked ORDER BY user_id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var result []Customer
-	for rows.Next() {
-		c, err := scanCustomer(rows)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, c)
-	}
-	return result, rows.Err()
+	return core.QueryRows(ctx, s.db, scanCustomer, "SELECT "+customerColumns+" FROM customer WHERE blocked ORDER BY user_id")
 }
 
 // IsBlocked 는 요청마다 도는 검사용이다. 고객 행이 없으면 막히지 않았다

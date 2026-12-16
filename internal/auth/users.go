@@ -313,11 +313,11 @@ func (u *Users) insert(ctx context.Context, userID string, in NewUser) (User, er
 
 func (u *Users) one(ctx context.Context, sql string, args ...any) (User, error) {
 	user, err := scanUser(u.db.Q(ctx).QueryRow(ctx, sql, args...))
-	return user, notFoundAs(err, ErrUserNotFound)
+	return user, core.NotFoundAs(err, ErrUserNotFound)
 }
 
 func (u *Users) list(ctx context.Context, sql string, args ...any) ([]User, error) {
-	return queryRows(ctx, u.db, scanUser, sql, args...)
+	return core.QueryRows(ctx, u.db, scanUser, sql, args...)
 }
 
 func deref(s *string) string {

@@ -17,13 +17,7 @@ func rewriteRequestTexts(body map[string]any, api upstreamAPI, fn textFunc) erro
 	switch api.path {
 	case apiChat.path:
 		messages, _ := body["messages"].([]any)
-		for _, m := range messages {
-			if msg, ok := m.(map[string]any); ok {
-				if err := rewriteContent(msg, "content", fn); err != nil {
-					return err
-				}
-			}
-		}
+		return rewriteEachContent(messages, fn)
 	case apiResponses.path:
 		if err := rewriteString(body, "instructions", fn); err != nil {
 			return err
@@ -32,13 +26,7 @@ func rewriteRequestTexts(body map[string]any, api upstreamAPI, fn textFunc) erro
 		case string:
 			return rewriteString(body, "input", fn)
 		case []any:
-			for _, item := range input {
-				if entry, ok := item.(map[string]any); ok {
-					if err := rewriteContent(entry, "content", fn); err != nil {
-						return err
-					}
-				}
-			}
+			return rewriteEachContent(input, fn)
 		}
 	case apiEmbeddings.path:
 		switch input := body["input"].(type) {
@@ -53,6 +41,18 @@ func rewriteRequestTexts(body map[string]any, api upstreamAPI, fn textFunc) erro
 					}
 					input[i] = out
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// rewriteEachContent 는 목록의 객체마다 "content" 의 글에 fn 을 적용한다(채팅 messages, Responses input·output)
+func rewriteEachContent(list []any, fn textFunc) error {
+	for _, item := range list {
+		if obj, ok := item.(map[string]any); ok {
+			if err := rewriteContent(obj, "content", fn); err != nil {
+				return err
 			}
 		}
 	}
@@ -123,12 +123,8 @@ func rewriteResponseTexts(data []byte, api upstreamAPI, fn textFunc) ([]byte, er
 		}
 	case apiResponses.path:
 		output, _ := obj["output"].([]any)
-		for _, o := range output {
-			if item, ok := o.(map[string]any); ok {
-				if err := rewriteContent(item, "content", wrapped); err != nil {
-					return nil, err
-				}
-			}
+		if err := rewriteEachContent(output, wrapped); err != nil {
+			return nil, err
 		}
 	}
 	if !changed {

@@ -148,10 +148,7 @@ func (s *Deployments) Replace(ctx context.Context, d Deployment) (Deployment, er
 		WHERE id = $1 RETURNING `+deploymentColumns,
 		d.ID, d.ModelName, d.Provider, d.BaseURL, d.UpstreamModel, d.Weight, d.MaxInputTokens, d.MaxOutputTokens, d.SupportsReasoning,
 		d.InputCostPerToken, d.OutputCostPerToken, d.Active, orEmptyMap(d.ExtraParams), orEmptyMap(d.ExtraInfo), sealed))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Deployment{}, ErrDeploymentNotFound
-	}
-	return updated, err
+	return updated, core.NotFoundAs(err, ErrDeploymentNotFound)
 }
 
 // Active 는 쓸 수 있는(일시정지하지 않은) 배포 전부다(모델 이름 순)
@@ -166,10 +163,7 @@ func (s *Deployments) All(ctx context.Context) ([]Deployment, error) {
 
 func (s *Deployments) Find(ctx context.Context, id string) (Deployment, error) {
 	d, err := scanDeployment(s.db.Q(ctx).QueryRow(ctx, "SELECT "+deploymentColumns+" FROM model_deployment WHERE id = $1", id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Deployment{}, ErrDeploymentNotFound
-	}
-	return d, err
+	return d, core.NotFoundAs(err, ErrDeploymentNotFound)
 }
 
 func (s *Deployments) list(ctx context.Context, where string) ([]Deployment, error) {

@@ -1,9 +1,37 @@
 package core
 
 import (
+	"context"
+	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// QueryRows 는 쿼리 결과의 모든 행을 scan 으로 읽는다. 행이 없으면 빈 목록이다
+func QueryRows[T any](ctx context.Context, db *DB, scan func(pgx.Row) (T, error), sql string, args ...any) ([]T, error) {
+	rows, err := db.Q(ctx).Query(ctx, sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (T, error) { return scan(row) })
+}
+
+// NotFoundAs 는 행이 없다는 pgx 오류를 저장소의 이름 붙은 오류(ErrXNotFound)로 바꾼다. 다른 오류는 그대로다
+func NotFoundAs(err, notFound error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return notFound
+	}
+	return err
+}
+
+// IsUniqueViolation 은 고유 제약 위반(이미 있는 값을 다시 넣음)인지다
+func IsUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
 
 // ListQuery 는 목록 조회의 WHERE 절과 인자를 함께 모은다. 조건 문자열에는 상수만 넣고 값은 항상 $n 인자로 넘긴다.
 // 조건마다 $번호를 손으로 세지 않으려고 둔다
