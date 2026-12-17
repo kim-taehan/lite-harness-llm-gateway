@@ -2,7 +2,7 @@
 // 일반 사용자는 목록만 본다
 
 import { get, post, patch } from '../api.js'
-import { t, formatNumber } from '../i18n.js'
+import { t, formatNumber, formatMoney } from '../i18n.js'
 import { el, field, modal, confirmDialog, badge, listDrawer, drawerPanel, facts, toolbar, stateLabel, loading, loadFailed, select, toast, toastError, meter } from '../ui.js'
 import { lastDays, dayBars } from '../trend.js'
 
@@ -142,7 +142,7 @@ function topPeople(people, total) {
 
 function price(info) {
   if (info?.input_cost_per_token == null && info?.output_cost_per_token == null) return '—'
-  const perMillion = (v) => (v == null ? '—' : `$${+(v * 1e6).toFixed(4)}`)
+  const perMillion = (v) => (v == null ? '—' : formatMoney(v * 1e6))
   return t('models.priceValue', { input: perMillion(info.input_cost_per_token), output: perMillion(info.output_cost_per_token) })
 }
 

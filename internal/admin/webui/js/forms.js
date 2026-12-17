@@ -1,7 +1,7 @@
 // 키·팀·사용자 화면이 같이 쓰는 입력 칸: 한도(일일 토큰·분당 요청·분당 토큰·예산)와 모델 고르기
 
 import { get } from './api.js'
-import { t, formatNumber } from './i18n.js'
+import { t, formatNumber, formatMoney } from './i18n.js'
 import { el, field } from './ui.js'
 
 /** 빈 칸이면 null(한도 없음)을 보낸다. API 는 null 을 "지운다"로 받는다 */
@@ -46,7 +46,7 @@ export function limitSummary(row) {
   if (row.tpd_limit != null) parts.push(t('limits.tpdShort', { n: formatNumber(row.tpd_limit) }))
   if (row.rpm_limit != null) parts.push(t('limits.rpmShort', { n: formatNumber(row.rpm_limit) }))
   if (row.tpm_limit != null) parts.push(t('limits.tpmShort', { n: formatNumber(row.tpm_limit) }))
-  if (row.max_budget != null) parts.push(`$${row.max_budget}${row.budget_duration ? `/${row.budget_duration}` : ''}`)
+  if (row.max_budget != null) parts.push(`${formatMoney(row.max_budget)}${row.budget_duration ? `/${row.budget_duration}` : ''}`)
   return parts.length ? parts.join(' · ') : t('limits.none')
 }
 

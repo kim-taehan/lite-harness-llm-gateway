@@ -2,7 +2,7 @@
 // 일반 사용자는 자기 팀만 받는다(API 가 거른다). 바꾸는 버튼은 관리자에게만 보이고, 막는 일은 API 가 한다
 
 import { get, post, getAllPages } from '../api.js'
-import { t, formatNumber } from '../i18n.js'
+import { t, formatNumber, formatMoney } from '../i18n.js'
 import { el, field, modal, confirmDialog, table, searchBox, select, action, badge, listDrawer, drawerPanel, facts, toolbar, meter, stateLabel, quotaState, loading, loadFailed, toast, toastError } from '../ui.js'
 import { limitFields, limitSummary, modelPicker, modelSummary } from '../forms.js'
 import { usageTrend } from '../trend.js'
@@ -335,7 +335,7 @@ function permissionForm(teamID, granted) {
 function memberLimitSummary(budget) {
   if (!budget) return t('limits.none')
   const parts = []
-  if (budget.max_budget != null) parts.push(`$${budget.max_budget}${budget.budget_duration ? `/${budget.budget_duration}` : ''}`)
+  if (budget.max_budget != null) parts.push(`${formatMoney(budget.max_budget)}${budget.budget_duration ? `/${budget.budget_duration}` : ''}`)
   if (budget.rpm_limit != null) parts.push(t('limits.rpmShort', { n: formatNumber(budget.rpm_limit) }))
   if (budget.tpm_limit != null) parts.push(t('limits.tpmShort', { n: formatNumber(budget.tpm_limit) }))
   return parts.join(' · ') || t('limits.none')
@@ -356,7 +356,7 @@ function editMemberLimits(team, member, membership, refresh) {
       el('p', { class: 'muted' }, t('teams.memberLimitsLead')),
       el('div', { class: 'row' }, field(t('limits.rpm'), rpm), field(t('limits.tpm'), tpm)),
       el('div', { class: 'row' }, field(t('limits.maxBudget'), maxBudget), field(t('limits.period'), period)),
-      el('p', { class: 'muted m0' }, t('teams.memberSpendNow', { spend: formatNumber(membership.spend || 0, { maximumFractionDigits: 4 }) }))),
+      el('p', { class: 'muted m0' }, t('teams.memberSpendNow', { spend: formatMoney(membership.spend) }))),
     actions: [
       {
         label: t('teams.resetSpend'), kind: 'danger', onclick: async () => {

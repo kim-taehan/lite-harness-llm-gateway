@@ -151,6 +151,7 @@ func (h *Handlers) Routes() []core.Route {
 		route(http.MethodGet, "/user/daily/activity/aggregated", handlerDecide, h.activity(entityUser, "aggregated")),
 		// 관리 화면 전용(litellm 에 없다). 볼 수 있는 범위는 핸들러가 역할로 정한다
 		route(http.MethodGet, "/gateway/today", handlerDecide, h.today),
+		route(http.MethodGet, "/gateway/spend/monthly", handlerDecide, h.monthlySpend),
 		route(http.MethodPost, "/gateway/user/merge_sso", adminOnly, h.audited("updated", auditUserTable, mergeSSOTargets, h.mergeSSOUser)),
 		route(http.MethodGet, "/user/daily/activity/aggregated/keys", handlerDecide, h.activity(entityUser, "keys")),
 		route(http.MethodGet, "/user/daily/activity/aggregated/search", handlerDecide, h.activity(entityUser, "search")),

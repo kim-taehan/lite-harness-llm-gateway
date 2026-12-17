@@ -1,7 +1,7 @@
 // 설정(관리자): 일반 설정(본문 저장·재시도·쿨다운·폴백), IP 허용 목록, 새 사용자·새 팀 기본값, 프로바이더 예산, 접근 그룹 보기. 카드마다 따로 저장한다
 
 import { get, post, patch, api } from '../api.js'
-import { t, formatNumber } from '../i18n.js'
+import { t, formatMoney, setCurrency } from '../i18n.js'
 import { el, field, table, action, select, loadFailed, confirmDialog, toast, toastError } from '../ui.js'
 import { modelPicker } from '../forms.js'
 
@@ -62,9 +62,9 @@ function parseFallbacks(text) {
   })
 }
 
-/** 게이트웨이 동작을 바로 바꾸는 설정(본문 저장·라우팅 전략·재시도·쿨다운·폴백). 비운 칸은 기본값이다. 다른 인스턴스에는 30초 안에 반영된다 */
+/** 게이트웨이 동작을 바로 바꾸는 설정(통화 표시·본문 저장·라우팅 전략·재시도·쿨다운·폴백). 비운 칸은 기본값이다. 다른 인스턴스에는 30초 안에 반영된다 */
 async function generalSettings(card) {
-  const [config, router] = await Promise.all([get('/config/list', { config_type: 'general_settings' }), get('/router/settings')])
+  const [config, router, ui] = await Promise.all([get('/config/list', { config_type: 'general_settings' }), get('/router/settings'), get('/get/ui_settings')])
   const current = router?.current_values || {}
   const bodyLogging = el('input', { type: 'checkbox', checked: (config || []).find((f) => f.field_name === BODY_LOGGING)?.field_value === true })
   const numbers = ROUTER_NUMBERS.map(([name, min, max, whole]) => ({
@@ -75,8 +75,10 @@ async function generalSettings(card) {
   const strategy = select([['simple-shuffle', t('general.strategyShuffle')], ['least-busy', t('general.strategyLeastBusy')]], current.routing_strategy || 'simple-shuffle')
   const fallbacks = el('textarea', { rows: '3', class: 'mono', placeholder: 'gpt-4o = gpt-4o-mini, llama3:8b',
     value: (current.fallbacks || []).flatMap((rule) => Object.entries(rule).map(([model, targets]) => `${model} = ${targets.join(', ')}`)).join('\n') })
+  const currency = select([['USD', t('general.currencyUSD')], ['KRW', t('general.currencyKRW')]], ui?.values?.currency || 'USD')
   const numberField = (n) => field(t(`general.${n.name}`), n.input, t(`general.${n.name}Hint`))
   card.replaceChildren(el('h2', {}, t('general.title')), el('p', { class: 'muted' }, t('general.lead')),
+    field(t('general.currency'), currency, t('general.currencyHint')),
     field(t('general.bodyLogging'), bodyLogging, t('general.bodyLoggingHint')),
     field(t('general.routing_strategy'), strategy, t('general.routing_strategyHint')),
     el('div', { class: 'row' }, numberField(numbers[0]), numberField(numbers[1])),
@@ -88,7 +90,10 @@ async function generalSettings(card) {
       const rules = parseFallbacks(fallbacks.value)
       routerSettings.fallbacks = rules.length ? rules : null
       routerSettings.routing_strategy = strategy.value
-      return post('/config/update', { general_settings: { [BODY_LOGGING]: bodyLogging.checked }, router_settings: routerSettings })
+      return Promise.all([
+        post('/config/update', { general_settings: { [BODY_LOGGING]: bodyLogging.checked }, router_settings: routerSettings }),
+        patch('/update/ui_settings', { currency: currency.value }).then(() => setCurrency(currency.value)),
+      ])
     }))
 }
 
@@ -200,9 +205,9 @@ async function providerBudgets(card) {
         rows, empty: t('settings.providerEmpty'),
         columns: [
           { label: t('models.provider'), render: (r) => r.name },
-          { label: t('limits.maxBudget'), class: 'num', render: (r) => `$${r.budget_limit}` },
+          { label: t('limits.maxBudget'), class: 'num', render: (r) => formatMoney(r.budget_limit) },
           { label: t('limits.period'), render: (r) => r.time_period || t('limits.periodNone') },
-          { label: t('settings.spent'), class: 'num', render: (r) => `$${formatNumber(r.spend || 0, { maximumFractionDigits: 4 })}` },
+          { label: t('settings.spent'), class: 'num', render: (r) => formatMoney(r.spend) },
           {
             label: '', class: 'actions', render: (r) => action(t('common.delete'), async () => {
               try {

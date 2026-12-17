@@ -137,6 +137,23 @@ export async function getAllPages(path, query, { list, page = 'page', size = 'si
   return items
 }
 
+/**
+ * CSV 내보내기를 받아 filename 으로 저장한다. 내려받기 API 도 로그인 키가 있어야 해서 링크 대신 받아서 저장한다.
+ * 실패하면 Error 를 던진다(버튼 잠금·오류 알림은 부르는 쪽이 한다)
+ */
+export async function downloadCSV(path, query, filename) {
+  const res = await api('GET', path, { raw: true, query })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorMessage(await res.text(), res.status)}`)
+  const url = URL.createObjectURL(await res.blob())
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.append(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 /** 같은 출처의 다른 화면 주소(SSO 처럼 서버로 가는 링크) */
 export function serverURL(path) {
   return new URL(path, location.origin).toString()

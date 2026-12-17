@@ -2,7 +2,7 @@
 // 일반 사용자는 자기 키만 받는다(API 가 거른다)
 
 import { get, post, getAllPages } from '../api.js'
-import { t, formatDate, formatNumber } from '../i18n.js'
+import { t, formatDate, formatMoney } from '../i18n.js'
 import { el, field, modal, confirmDialog, secretBox, searchBox, select, chipSelect, listDrawer, drawerPanel, facts, toolbar, meter, stateLabel, quotaState, loading, loadFailed, toast, toastError } from '../ui.js'
 import { limitFields, limitSummary, modelPicker, modelSummary } from '../forms.js'
 
@@ -197,7 +197,7 @@ async function regenerate(k, reload) {
 
 /** 누적 사용액(달러)만 0 으로 돌린다. 예산(max_budget) 계산이 다시 시작될 뿐, 하루 토큰 카운터·한도는 그대로다 */
 async function resetSpend(k, reload) {
-  const spend = formatNumber(k.spend, { maximumFractionDigits: 4 })
+  const spend = formatMoney(k.spend)
   if (!(await confirmDialog(t('keysvc.resetSpendConfirm', { name: k.key_alias || k.key_name, spend }), { confirmLabel: t('keysvc.resetSpend') }))) return
   try {
     await post(`/key/${encodeURIComponent(k.token)}/reset_spend`, { reset_to: 0 })

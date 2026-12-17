@@ -1,7 +1,7 @@
 // 화면 전환(#/<화면>?<값>)과 공통 레이아웃(왼쪽 메뉴). 화면 파일은 render(root, params, session) 하나를 내놓는다
 
-import { post, session, clearSession } from './api.js'
-import { initI18n, t, currentLang, setLang } from './i18n.js'
+import { get, post, session, clearSession } from './api.js'
+import { initI18n, t, currentLang, setLang, setCurrency } from './i18n.js'
 import { el, toastError } from './ui.js'
 import { icon } from './icons.js'
 import * as login from './pages/login.js'
@@ -117,8 +117,17 @@ async function render() {
   }
 }
 
+/** 금액에 붙일 통화. 로그인 전에도 읽히는 설정이다. 읽지 못하면 기본($)으로 보인다 */
+async function loadCurrency() {
+  try {
+    setCurrency((await get('/get/ui_settings')).values?.currency)
+  } catch {
+    // 통화 기호만 기본값으로 남는다
+  }
+}
+
 async function start() {
-  await initI18n()
+  await Promise.all([initI18n(), loadCurrency()])
   // litellm 대시보드가 보낸 초대 링크(/ui?invitation_id=…)도 받는다
   const legacyInvite = new URLSearchParams(location.search).get('invitation_id')
   if (legacyInvite) {

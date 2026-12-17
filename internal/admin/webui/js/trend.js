@@ -1,7 +1,7 @@
 // 사용 추이: 사람·팀 서랍의 최근 7일·30일 날짜별 토큰 막대, 모델별 몫, CSV 받기.
 // 날짜는 하루 한도가 다시 세는 UTC 날짜다(서버가 request_log 를 UTC 날짜로 묶는다). 0 인 날은 서버가 빼므로 여기서 채운다
 
-import { api, get, errorMessage } from './api.js'
+import { get, downloadCSV } from './api.js'
 import { t, formatNumber, currentLang } from './i18n.js'
 import { el, chipSelect, meter, loading, loadFailed, toastError } from './ui.js'
 
@@ -95,19 +95,12 @@ function modelShares(results, total) {
       meter(n, null, { relativeTo: total, right: t('today.share', { pct: Math.round((n / total) * 100) }) }))))
 }
 
-/** CSV 는 서버 내보내기(날짜·모델별, litellm 열 순서)를 그대로 받는다. 로그인 키가 있어야 해서 링크 대신 받아서 저장한다 */
+/** CSV 는 서버 내보내기(날짜·모델별, litellm 열 순서)를 그대로 받는다 */
 async function download(button, scope, id, name, dates) {
   button.disabled = true
   try {
     const query = { start_date: dates[0], end_date: dates.at(-1), [scope.param]: id, export_type: 'daily_with_models', format: 'csv' }
-    const res = await api('GET', `${scope.base}/export`, { raw: true, query })
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorMessage(await res.text(), res.status)}`)
-    const url = URL.createObjectURL(await res.blob())
-    const link = el('a', { href: url, download: `usage-${name}-${dates[0]}-${dates.at(-1)}.csv` })
-    document.body.append(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
+    await downloadCSV(`${scope.base}/export`, query, `usage-${name}-${dates[0]}-${dates.at(-1)}.csv`)
   } catch (error) {
     toastError(error)
   } finally {

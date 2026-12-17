@@ -227,6 +227,8 @@ a.model-line:hover { box-shadow: inset 0 0 0 1px var(--rule-strong); }
 /* 사람: 목록 + 서랍 */
 .toolbar { display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; align-items: center; }
 .toolbar .push { margin-left: auto; display: flex; gap: 8px; }
+.month-nav { display: flex; gap: 6px; align-items: center; }
+.toolbar .month-nav input { min-width: 0; }
 .add-row { display: flex; gap: 8px; margin-top: 12px; }
 .add-row input { flex: 1; }
 .perm-list { display: grid; gap: 8px; margin: 12px 0; }

@@ -48,6 +48,8 @@ var (
 	internalUserForm = loadSettingsForm(auth.DefaultUserParamsSetting, "internal_user_settings.json", "Internal user settings updated successfully")
 )
 
+var uiCurrencies = []string{"USD", "KRW"}
+
 // settingsValues 는 기본값 위에 저장값을 얹는다. 스키마에 없는 키는 내지 않는다(litellm 허용 목록과 같다)
 func (h *Handlers) settingsValues(r *http.Request, form settingsForm) (map[string]any, map[string]any, error) {
 	stored, err := h.settings.Get(r.Context(), form.name)
@@ -102,6 +104,11 @@ func (h *Handlers) updateSettings(form settingsForm) http.HandlerFunc {
 			if role, isRole := v.(string); k == "user_role" && (!isRole || !slices.Contains(assignableRoles, core.Role(role))) {
 				validationError{{Type: "literal_error", Loc: []any{"body", "user_role"},
 					Msg: "Input should be 'proxy_admin', 'proxy_admin_viewer', 'internal_user' or 'internal_user_viewer'", Input: v}}.write(w)
+				return
+			}
+			// currency 는 우리 칸이다(litellm 에 없다). 관리 화면이 금액 옆에 붙이는 기호만 정한다
+			if currency, isText := v.(string); k == "currency" && (!isText || !slices.Contains(uiCurrencies, currency)) {
+				validationError{{Type: "literal_error", Loc: []any{"body", "currency"}, Msg: "Input should be 'USD' or 'KRW'", Input: v}}.write(w)
 				return
 			}
 		}
