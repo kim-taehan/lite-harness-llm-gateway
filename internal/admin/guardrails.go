@@ -34,7 +34,7 @@ func guardrailRow(g inference.GuardrailRecord) row {
 }
 
 // listGuardrails 는 /guardrails/list 와 /v2/guardrails/list 다. 읽기 전용 관리자 이상만 규칙을 보고, 나머지는 빈 목록이다(키 만들기 화면 등이 부른다)
-func (h *Handlers) listGuardrails(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) listGuardrails(w http.ResponseWriter, r *http.Request) {
 	rows := []row{}
 	if principal(r.Context()).CanViewAll() {
 		records, err := h.guardrails.List(r.Context())
@@ -49,7 +49,7 @@ func (h *Handlers) listGuardrails(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, row{"guardrails": rows})
 }
 
-func (h *Handlers) guardrailInfo(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) guardrailInfo(w http.ResponseWriter, r *http.Request) {
 	g, err := h.guardrails.Find(r.Context(), r.PathValue("guardrail_id"))
 	if errors.Is(err, inference.ErrGuardrailNotFound) {
 		guardrailMissing(r.PathValue("guardrail_id")).Write(w)
@@ -67,7 +67,7 @@ func guardrailMissing(id string) core.DetailError {
 }
 
 // writeGuardrailFailure 는 저장소가 돌려준 오류를 응답으로 바꾼다
-func (h *Handlers) writeGuardrailFailure(w http.ResponseWriter, r *http.Request, id string, err error) {
+func (h *platformHandlers) writeGuardrailFailure(w http.ResponseWriter, r *http.Request, id string, err error) {
 	var invalid inference.ConfigError
 	switch {
 	case errors.As(err, &invalid):
@@ -96,7 +96,7 @@ func guardrailInput(w http.ResponseWriter, r *http.Request) (name string, params
 	return *req.Guardrail.Name.Value, *req.Guardrail.Params.Value, derefMap(req.Guardrail.Info.Value), true
 }
 
-func (h *Handlers) newGuardrail(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) newGuardrail(w http.ResponseWriter, r *http.Request) {
 	name, params, info, ok := guardrailInput(w, r)
 	if !ok {
 		return
@@ -110,7 +110,7 @@ func (h *Handlers) newGuardrail(w http.ResponseWriter, r *http.Request) {
 }
 
 // replaceGuardrail 은 PUT 이다: 이름·설정·정보를 통째로 바꾼다
-func (h *Handlers) replaceGuardrail(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) replaceGuardrail(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("guardrail_id")
 	name, params, info, ok := guardrailInput(w, r)
 	if !ok {
@@ -125,7 +125,7 @@ func (h *Handlers) replaceGuardrail(w http.ResponseWriter, r *http.Request) {
 }
 
 // patchGuardrail 은 PATCH 다(대시보드가 쓴다). 보낸 필드만 바꾸고, litellm_params 는 키별로 덮어쓴다(null 이면 그 키를 지운다)
-func (h *Handlers) patchGuardrail(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) patchGuardrail(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("guardrail_id")
 	var req guardrailBody
 	if _, ok := requestBody(w, r, &req); !ok {
@@ -158,7 +158,7 @@ func (h *Handlers) patchGuardrail(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, guardrailRow(g))
 }
 
-func (h *Handlers) deleteGuardrail(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) deleteGuardrail(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("guardrail_id")
 	if err := h.guardrails.Delete(r.Context(), id); err != nil {
 		h.writeGuardrailFailure(w, r, id, err)
@@ -168,7 +168,7 @@ func (h *Handlers) deleteGuardrail(w http.ResponseWriter, r *http.Request) {
 }
 
 // guardrailUISettings 는 Add Guardrail 폼이 읽는 선택지다. 내용 필터 폼은 content_filter_settings 가 없으면 아무것도 보여 주지 않는다
-func (h *Handlers) guardrailUISettings(w http.ResponseWriter, _ *http.Request) {
+func (h *platformHandlers) guardrailUISettings(w http.ResponseWriter, _ *http.Request) {
 	patterns, categories := inference.PrebuiltPatternInfos()
 	prebuilt := make([]row, len(patterns))
 	for i, p := range patterns {
@@ -185,12 +185,12 @@ func (h *Handlers) guardrailUISettings(w http.ResponseWriter, _ *http.Request) {
 }
 
 // guardrailProviderParams 는 폼의 "종류" 선택지다. 화면은 ui_friendly_name 이 정확히 이 문자열인 항목을 내용 필터로 알아본다
-func (h *Handlers) guardrailProviderParams(w http.ResponseWriter, _ *http.Request) {
+func (h *platformHandlers) guardrailProviderParams(w http.ResponseWriter, _ *http.Request) {
 	core.WriteJSON(w, http.StatusOK, row{"litellm_content_filter": row{"ui_friendly_name": "LiteLLM Content Filter"}})
 }
 
 // guardrailBefore 는 감사 기록의 이전 값이다
-func (h *Handlers) guardrailBefore(ctx context.Context, id string) (any, error) {
+func (h *platformHandlers) guardrailBefore(ctx context.Context, id string) (any, error) {
 	g, err := h.guardrails.Find(ctx, id)
 	if errors.Is(err, inference.ErrGuardrailNotFound) {
 		return nil, nil

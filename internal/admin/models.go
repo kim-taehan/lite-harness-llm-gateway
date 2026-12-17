@@ -172,7 +172,7 @@ type modelRequest struct {
 	Blocked       *bool          `json:"blocked"`
 }
 
-func (h *Handlers) createModel(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) createModel(w http.ResponseWriter, r *http.Request) {
 	var req modelRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -211,7 +211,7 @@ func (h *Handlers) createModel(w http.ResponseWriter, r *http.Request) {
 }
 
 // updateModel 은 PATCH /model/{model_id}/update 다. 보낸 키만 바꾼다. 일시정지 토글은 {"blocked": true|false} 만 보낸다
-func (h *Handlers) updateModel(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) updateModel(w http.ResponseWriter, r *http.Request) {
 	var req modelRequest
 	if _, ok := requestBody(w, r, &req); !ok {
 		return
@@ -244,7 +244,7 @@ func (h *Handlers) updateModel(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, deploymentRow(updated))
 }
 
-func (h *Handlers) deleteModel(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) deleteModel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID *string `json:"id"`
 	}
@@ -268,7 +268,7 @@ func (h *Handlers) deleteModel(w http.ResponseWriter, r *http.Request) {
 }
 
 // visibleDeployments 는 관리자면 전부, 아니면 쓸 수 있는 모델의 배포다(litellm 도 비관리자에게 자기 모델만 보인다)
-func (h *Handlers) visibleDeployments(r *http.Request) ([]inference.Deployment, error) {
+func (h *platformHandlers) visibleDeployments(r *http.Request) ([]inference.Deployment, error) {
 	all, err := h.deployments.All(r.Context())
 	if err != nil {
 		return nil, err
@@ -282,7 +282,7 @@ func (h *Handlers) visibleDeployments(r *http.Request) ([]inference.Deployment, 
 }
 
 // modelInfoV2 는 대시보드 모델 표의 공급원이다(GET /v2/model/info). 거르기·정렬·쪽 나누기를 litellm 쿼리 그대로 받는다
-func (h *Handlers) modelInfoV2(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) modelInfoV2(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page, size := positiveInt(q.Get("page"), 1), positiveInt(q.Get("size"), 50)
 	deployments, err := h.visibleDeployments(r)
@@ -302,7 +302,7 @@ func (h *Handlers) modelInfoV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // modelInfoV1 은 GET /v1/model/info 다. litellm_model_id 가 있으면 그 배포 하나만
-func (h *Handlers) modelInfoV1(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) modelInfoV1(w http.ResponseWriter, r *http.Request) {
 	deployments, err := h.visibleDeployments(r)
 	if err != nil {
 		h.internalError(w, r, err)

@@ -32,7 +32,7 @@ var routerFieldInfo = map[string]row{
 }
 
 // callbacksConfig 는 GET /get/config/callbacks 다. 콜백·알림은 없어 빈 값이고, router_settings 는 지금 적용되는 값이다
-func (h *Handlers) callbacksConfig(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) callbacksConfig(w http.ResponseWriter, r *http.Request) {
 	effective, err := h.router.Effective(r.Context())
 	if err != nil {
 		h.internalError(w, r, err)
@@ -43,7 +43,7 @@ func (h *Handlers) callbacksConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 // routerSettings 는 GET /router/settings 다. 화면은 source 를 받아야 저장 단추가 동작한다(출처가 config 인 칸은 고치지 않는다)
-func (h *Handlers) routerSettings(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) routerSettings(w http.ResponseWriter, r *http.Request) {
 	effective, err := h.router.Effective(r.Context())
 	if err != nil {
 		h.internalError(w, r, err)

@@ -82,7 +82,7 @@ func (h *Handlers) issueKey(w http.ResponseWriter, r *http.Request, route string
 	// 프로젝트를 골랐으면 그 프로젝트의 팀이 키의 팀이다(팀을 안 줬으면 채우고, 다르면 거절). 팀 권한 검사는 채운 팀으로 한다
 	projectID := nonEmpty(req.ProjectID.Value)
 	if projectID != nil {
-		msg, err := h.keyProjectForGenerate(ctx, *projectID, &teamID)
+		msg, err := h.directory.keyProjectForGenerate(ctx, *projectID, &teamID)
 		if err != nil {
 			h.internalError(w, r, err)
 			return
@@ -262,7 +262,7 @@ func (h *Handlers) updateKey(w http.ResponseWriter, r *http.Request) {
 		authStyle(400, "Authentication Error, "+err.Error()).Write(w)
 		return
 	}
-	if msg, err := h.keyProjectPatch(ctx, req.keyFields, key, &patch); err != nil {
+	if msg, err := h.directory.keyProjectPatch(ctx, req.keyFields, key, &patch); err != nil {
 		h.internalError(w, r, err)
 		return
 	} else if msg != "" {

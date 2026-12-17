@@ -52,7 +52,7 @@ func orEmptyMetadata(m map[string]any) map[string]any {
 	return m
 }
 
-func (h *Handlers) projectRows(ctx context.Context, projects []auth.Project) ([]row, error) {
+func (h *directoryHandlers) projectRows(ctx context.Context, projects []auth.Project) ([]row, error) {
 	ids := make([]string, len(projects))
 	for i, p := range projects {
 		ids[i] = p.ProjectID
@@ -69,7 +69,7 @@ func (h *Handlers) projectRows(ctx context.Context, projects []auth.Project) ([]
 }
 
 // visibleTeams 는 이 사용자가 프로젝트를 볼 수 있는 팀이다. 관리자(읽기 전용 포함)는 nil(전부), 나머지는 소속 팀이다
-func (h *Handlers) visibleTeams(ctx context.Context, p auth.Principal) ([]string, error) {
+func (h *directoryHandlers) visibleTeams(ctx context.Context, p auth.Principal) ([]string, error) {
 	if p.CanViewAll() {
 		return nil, nil
 	}
@@ -80,7 +80,7 @@ func (h *Handlers) visibleTeams(ctx context.Context, p auth.Principal) ([]string
 	return append([]string{}, teams[p.UserID]...), nil
 }
 
-func (h *Handlers) listProjects(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) listProjects(w http.ResponseWriter, r *http.Request) {
 	teams, err := h.visibleTeams(r.Context(), principal(r.Context()))
 	if err != nil {
 		h.internalError(w, r, err)
@@ -99,7 +99,7 @@ func (h *Handlers) listProjects(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, nonNilRows(rows))
 }
 
-func (h *Handlers) projectInfo(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) projectInfo(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("project_id")
 	if id == "" {
 		validationError{{Type: "missing", Loc: []any{"query", "project_id"}, Msg: "Field required", Input: nil}}.write(w)
@@ -118,7 +118,7 @@ func (h *Handlers) projectInfo(w http.ResponseWriter, r *http.Request) {
 }
 
 // visibleProject 는 이 호출자가 볼 수 있는 프로젝트다. 없는 프로젝트와 남의 팀 프로젝트는 같은 404 로 답해 존재를 알리지 않는다
-func (h *Handlers) visibleProject(w http.ResponseWriter, r *http.Request, id string) (auth.Project, bool) {
+func (h *directoryHandlers) visibleProject(w http.ResponseWriter, r *http.Request, id string) (auth.Project, bool) {
 	project, err := h.projects.Find(r.Context(), id)
 	switch {
 	case errors.Is(err, auth.ErrProjectNotFound):
@@ -144,7 +144,7 @@ func projectNotFound(id string) core.ProxyError {
 	return core.ProxyError{Status: http.StatusNotFound, Type: "not_found", Param: "project_id", Message: "Project not found. project_id=" + id}
 }
 
-func (h *Handlers) newProject(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) newProject(w http.ResponseWriter, r *http.Request) {
 	var req projectRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -168,7 +168,7 @@ func (h *Handlers) newProject(w http.ResponseWriter, r *http.Request) {
 	h.writeProjectResult(w, r, created, "", *req.TeamID, err)
 }
 
-func (h *Handlers) updateProject(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) updateProject(w http.ResponseWriter, r *http.Request) {
 	var req projectRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -193,7 +193,7 @@ func (h *Handlers) updateProject(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeProjectResult 는 만들기·고치기의 공통 응답이다. projectID 는 고치기에서 없는 프로젝트를 알리는 데, teamID 는 없는 팀을 알리는 데 쓴다
-func (h *Handlers) writeProjectResult(w http.ResponseWriter, r *http.Request, project auth.Project, projectID, teamID string, err error) {
+func (h *directoryHandlers) writeProjectResult(w http.ResponseWriter, r *http.Request, project auth.Project, projectID, teamID string, err error) {
 	var invalid *limits.InvalidError
 	switch {
 	case err == nil:
@@ -216,7 +216,7 @@ func (h *Handlers) writeProjectResult(w http.ResponseWriter, r *http.Request, pr
 	}
 }
 
-func (h *Handlers) deleteProjects(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) deleteProjects(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ProjectIDs *[]string `json:"project_ids"`
 	}
@@ -258,7 +258,7 @@ func projectTeamMismatch(projectID, projectTeam string) string {
 }
 
 // keyProjectForGenerate 는 새 키의 프로젝트를 검사한다. 키의 팀을 안 줬으면 프로젝트의 팀으로 채운다
-func (h *Handlers) keyProjectForGenerate(ctx context.Context, projectID string, teamID **string) (string, error) {
+func (h *directoryHandlers) keyProjectForGenerate(ctx context.Context, projectID string, teamID **string) (string, error) {
 	project, err := h.projects.Find(ctx, projectID)
 	switch {
 	case errors.Is(err, auth.ErrProjectNotFound):
@@ -277,7 +277,7 @@ func (h *Handlers) keyProjectForGenerate(ctx context.Context, projectID string, 
 
 // keyProjectPatch 는 키를 고칠 때의 프로젝트 변경을 검사하고 patch 에 담는다. 프로젝트를 새로 고르거나 비울 수 있고,
 // 프로젝트가 있는 키의 팀을 바꾸면 프로젝트의 팀과 달라지므로 프로젝트를 함께 비우지 않는 한 거절한다
-func (h *Handlers) keyProjectPatch(ctx context.Context, req keyFields, key auth.Key, patch *auth.KeyPatch) (string, error) {
+func (h *directoryHandlers) keyProjectPatch(ctx context.Context, req keyFields, key auth.Key, patch *auth.KeyPatch) (string, error) {
 	team := key.TeamID
 	if patch.TeamID.Set {
 		team = patch.TeamID.Value

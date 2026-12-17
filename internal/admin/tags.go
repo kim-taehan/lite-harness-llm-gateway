@@ -36,7 +36,7 @@ func tagRow(t limits.Tag, p limits.Policy) row {
 }
 
 // tagRows 는 태그들의 응답 행이다(이름 → 행). 한도는 한 번에 읽는다
-func (h *Handlers) tagRows(ctx context.Context, tags []limits.Tag) (map[string]row, error) {
+func (h *directoryHandlers) tagRows(ctx context.Context, tags []limits.Tag) (map[string]row, error) {
 	names := make([]string, len(tags))
 	for i, t := range tags {
 		names[i] = t.Name
@@ -52,7 +52,7 @@ func (h *Handlers) tagRows(ctx context.Context, tags []limits.Tag) (map[string]r
 	return result, nil
 }
 
-func (h *Handlers) listTags(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) listTags(w http.ResponseWriter, r *http.Request) {
 	tags, err := h.tags.List(r.Context())
 	if err != nil {
 		h.internalError(w, r, err)
@@ -66,7 +66,7 @@ func (h *Handlers) listTags(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, rows)
 }
 
-func (h *Handlers) newTag(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) newTag(w http.ResponseWriter, r *http.Request) {
 	req, name, ok := h.tagBody(w, r)
 	if !ok {
 		return
@@ -93,7 +93,7 @@ func (h *Handlers) newTag(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handlers) updateTag(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) updateTag(w http.ResponseWriter, r *http.Request) {
 	req, name, ok := h.tagBody(w, r)
 	if !ok {
 		return
@@ -121,7 +121,7 @@ func (h *Handlers) updateTag(w http.ResponseWriter, r *http.Request) {
 }
 
 // tagBody 는 생성·수정 본문과 태그 이름이다. 이름이 없거나 비면 FastAPI 와 같은 422 를 쓴다
-func (h *Handlers) tagBody(w http.ResponseWriter, r *http.Request) (tagRequest, string, bool) {
+func (h *directoryHandlers) tagBody(w http.ResponseWriter, r *http.Request) (tagRequest, string, bool) {
 	var req tagRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -134,7 +134,7 @@ func (h *Handlers) tagBody(w http.ResponseWriter, r *http.Request) (tagRequest, 
 	return req, *req.Name, true
 }
 
-func (h *Handlers) writeTag(w http.ResponseWriter, r *http.Request, message string, t limits.Tag) {
+func (h *directoryHandlers) writeTag(w http.ResponseWriter, r *http.Request, message string, t limits.Tag) {
 	rows, err := h.tagRows(r.Context(), []limits.Tag{t})
 	if err != nil {
 		h.internalError(w, r, err)
@@ -143,7 +143,7 @@ func (h *Handlers) writeTag(w http.ResponseWriter, r *http.Request, message stri
 	core.WriteJSON(w, http.StatusOK, row{"message": message, "tag": rows[t.Name]})
 }
 
-func (h *Handlers) tagInfo(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) tagInfo(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Names *[]string `json:"names"`
 	}
@@ -181,7 +181,7 @@ func (h *Handlers) tagInfo(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, rows)
 }
 
-func (h *Handlers) deleteTag(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) deleteTag(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name *string `json:"name"`
 	}

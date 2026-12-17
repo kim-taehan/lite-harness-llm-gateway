@@ -57,6 +57,7 @@ func scrubbedJSON(value any) any {
 
 // beforeReader 는 감사 테이블 이름별로 이전 값을 읽는 함수다. 구성원·초대처럼 읽을 수 있는 한 줄이 없는 테이블은 nil 이다
 func (h *Handlers) beforeReader(table string) beforeValue {
+	dir := h.directory
 	switch table {
 	case auditKeyTable:
 		// id 가 해시가 아닌 별명이면 못 찾는다. 이전 값 없이 둔다
@@ -72,33 +73,33 @@ func (h *Handlers) beforeReader(table string) beforeValue {
 			return deploymentRow(d), nil
 		})
 	case auditGuardrailTable:
-		return h.guardrailBefore
+		return h.platform.guardrailBefore
 	case auditOrganizationTable:
-		return beforeOf(h.organizations.Find, auth.ErrOrganizationNotFound, func(ctx context.Context, o auth.Organization) (any, error) {
-			return firstRow(h.organizationRows(ctx, []auth.Organization{o}))
+		return beforeOf(dir.organizations.Find, auth.ErrOrganizationNotFound, func(ctx context.Context, o auth.Organization) (any, error) {
+			return firstRow(dir.organizationRows(ctx, []auth.Organization{o}))
 		})
 	case auditProjectTable:
-		return beforeOf(h.projects.Find, auth.ErrProjectNotFound, func(ctx context.Context, p auth.Project) (any, error) {
-			return firstRow(h.projectRows(ctx, []auth.Project{p}))
+		return beforeOf(dir.projects.Find, auth.ErrProjectNotFound, func(ctx context.Context, p auth.Project) (any, error) {
+			return firstRow(dir.projectRows(ctx, []auth.Project{p}))
 		})
 	case auditTagTable:
 		return func(ctx context.Context, id string) (any, error) {
-			found, err := h.tags.Find(ctx, []string{id})
+			found, err := dir.tags.Find(ctx, []string{id})
 			if err != nil || len(found) == 0 {
 				return nil, err
 			}
-			rows, err := h.tagRows(ctx, []limits.Tag{found[id]})
+			rows, err := dir.tagRows(ctx, []limits.Tag{found[id]})
 			if err != nil {
 				return nil, err
 			}
 			return rows[id], nil
 		}
 	case auditCustomerTable:
-		return beforeOf(h.customers.Find, limits.ErrCustomerNotFound, func(ctx context.Context, c limits.Customer) (any, error) {
-			return firstRow(h.customerRows(ctx, []limits.Customer{c}))
+		return beforeOf(dir.customers.Find, limits.ErrCustomerNotFound, func(ctx context.Context, c limits.Customer) (any, error) {
+			return firstRow(dir.customerRows(ctx, []limits.Customer{c}))
 		})
 	case auditConfigTable:
-		return h.configBefore
+		return h.platform.configBefore
 	}
 	return nil
 }
@@ -127,7 +128,7 @@ func firstRow(rows []row, err error) (any, error) {
 
 // configBefore 는 설정 성격의 변경(auditConfigTable)의 이전 값이다. 대상 id 가 설정 이름(화면 설정 4가지), IP 허용 목록(general_settings),
 // 프로바이더 예산(프로바이더 이름)이다. 모델 허브처럼 따로 읽을 값이 없는 것은 이전 값 없이 둔다
-func (h *Handlers) configBefore(ctx context.Context, id string) (any, error) {
+func (h *platformHandlers) configBefore(ctx context.Context, id string) (any, error) {
 	switch id {
 	case uiSettingsForm.name, uiThemeForm.name, defaultTeamForm.name, internalUserForm.name:
 		return h.settings.Get(ctx, id)

@@ -11,7 +11,7 @@ import (
 // modelHubSetting 은 공개 그룹(public_model_groups)과 링크(useful_links)를 담는 core.Settings 이름이다
 const modelHubSetting = "model_hub"
 
-func (h *Handlers) makeModelGroupsPublic(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) makeModelGroupsPublic(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ModelGroups []string `json:"model_groups"`
 	}
@@ -31,7 +31,7 @@ func (h *Handlers) makeModelGroupsPublic(w http.ResponseWriter, r *http.Request)
 	core.WriteJSON(w, http.StatusOK, row{"message": "Successfully updated public model groups", "public_model_groups": req.ModelGroups, "updated_by": p.UserID})
 }
 
-func (h *Handlers) updateUsefulLinks(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) updateUsefulLinks(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		UsefulLinks map[string]any `json:"useful_links"`
 	}
@@ -52,7 +52,7 @@ func (h *Handlers) updateUsefulLinks(w http.ResponseWriter, r *http.Request) {
 }
 
 // modelHubInfo 는 공개 허브 머리말이다(로그인 없이 본다). docs_title 은 litellm 기본값이다
-func (h *Handlers) modelHubInfo(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) modelHubInfo(w http.ResponseWriter, r *http.Request) {
 	stored, err := h.settings.Get(r.Context(), modelHubSetting)
 	if err != nil {
 		h.internalError(w, r, err)

@@ -51,7 +51,7 @@ var (
 var uiCurrencies = []string{"USD", "KRW"}
 
 // settingsValues 는 기본값 위에 저장값을 얹는다. 스키마에 없는 키는 내지 않는다(litellm 허용 목록과 같다)
-func (h *Handlers) settingsValues(r *http.Request, form settingsForm) (map[string]any, map[string]any, error) {
+func (h *platformHandlers) settingsValues(r *http.Request, form settingsForm) (map[string]any, map[string]any, error) {
 	stored, err := h.settings.Get(r.Context(), form.name)
 	if err != nil {
 		return nil, nil, err
@@ -65,7 +65,7 @@ func (h *Handlers) settingsValues(r *http.Request, form settingsForm) (map[strin
 	return values, stored, nil
 }
 
-func (h *Handlers) getSettings(form settingsForm) http.HandlerFunc {
+func (h *platformHandlers) getSettings(form settingsForm) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		values, stored, err := h.settingsValues(r, form)
 		if err != nil {
@@ -90,7 +90,7 @@ func (h *Handlers) getSettings(form settingsForm) http.HandlerFunc {
 }
 
 // updateSettings 는 보낸 키만 바꾼다. 스키마에 없는 키는 litellm 처럼 받지 않는다
-func (h *Handlers) updateSettings(form settingsForm) http.HandlerFunc {
+func (h *platformHandlers) updateSettings(form settingsForm) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var changes map[string]any
 		if _, ok := requestBody(w, r, &changes); !ok {

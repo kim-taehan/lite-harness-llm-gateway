@@ -34,7 +34,7 @@ func customerNotFound(id string) core.ProxyError {
 }
 
 // customerRows 는 고객들의 응답 행이다(한도는 한 번에 읽는다)
-func (h *Handlers) customerRows(ctx context.Context, customers []limits.Customer) ([]row, error) {
+func (h *directoryHandlers) customerRows(ctx context.Context, customers []limits.Customer) ([]row, error) {
 	ids := make([]string, len(customers))
 	for i, c := range customers {
 		ids[i] = c.UserID
@@ -50,7 +50,7 @@ func (h *Handlers) customerRows(ctx context.Context, customers []limits.Customer
 	return result, nil
 }
 
-func (h *Handlers) newCustomer(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) newCustomer(w http.ResponseWriter, r *http.Request) {
 	var req customerRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -82,7 +82,7 @@ func (h *Handlers) newCustomer(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handlers) updateCustomer(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) updateCustomer(w http.ResponseWriter, r *http.Request) {
 	var req customerRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -114,7 +114,7 @@ func (h *Handlers) updateCustomer(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handlers) writeCustomer(w http.ResponseWriter, r *http.Request, c limits.Customer) {
+func (h *directoryHandlers) writeCustomer(w http.ResponseWriter, r *http.Request, c limits.Customer) {
 	rows, err := h.customerRows(r.Context(), []limits.Customer{c})
 	if err != nil {
 		h.internalError(w, r, err)
@@ -123,7 +123,7 @@ func (h *Handlers) writeCustomer(w http.ResponseWriter, r *http.Request, c limit
 	core.WriteJSON(w, http.StatusOK, rows[0])
 }
 
-func (h *Handlers) customerInfo(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) customerInfo(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("end_user_id")
 	if id == "" {
 		validationError{{Type: "missing", Loc: []any{"query", "end_user_id"}, Msg: "Field required", Input: nil}}.write(w)
@@ -140,7 +140,7 @@ func (h *Handlers) customerInfo(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handlers) listCustomers(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) listCustomers(w http.ResponseWriter, r *http.Request) {
 	customers, err := h.customers.List(r.Context())
 	if err != nil {
 		h.internalError(w, r, err)
@@ -155,7 +155,7 @@ func (h *Handlers) listCustomers(w http.ResponseWriter, r *http.Request) {
 }
 
 // userIDs 는 {"user_ids": [...]} 본문이다. 없으면 FastAPI 와 같은 422 를 쓴다
-func (h *Handlers) userIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
+func (h *directoryHandlers) userIDs(w http.ResponseWriter, r *http.Request) ([]string, bool) {
 	var req struct {
 		UserIDs *[]string `json:"user_ids"`
 	}
@@ -170,7 +170,7 @@ func (h *Handlers) userIDs(w http.ResponseWriter, r *http.Request) ([]string, bo
 	return *req.UserIDs, true
 }
 
-func (h *Handlers) blockCustomers(blocked bool) http.HandlerFunc {
+func (h *directoryHandlers) blockCustomers(blocked bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ids, ok := h.userIDs(w, r)
 		if !ok {
@@ -197,7 +197,7 @@ func (h *Handlers) blockCustomers(blocked bool) http.HandlerFunc {
 	}
 }
 
-func (h *Handlers) deleteCustomers(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) deleteCustomers(w http.ResponseWriter, r *http.Request) {
 	ids, ok := h.userIDs(w, r)
 	if !ok {
 		return

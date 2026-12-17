@@ -18,7 +18,7 @@ func providerBudgetRow(p limits.Policy) row {
 	return row{"budget_limit": p.MaxBudget, "time_period": p.BudgetDuration, "spend": p.Spend, "budget_reset_at": utc(p.BudgetResetAt)}
 }
 
-func (h *Handlers) listProviderBudgets(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) listProviderBudgets(w http.ResponseWriter, r *http.Request) {
 	policies, err := h.limits.FindAll(r.Context(), limits.ScopeProvider)
 	if err != nil {
 		h.internalError(w, r, err)
@@ -33,7 +33,7 @@ func (h *Handlers) listProviderBudgets(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, row{"providers": providers})
 }
 
-func (h *Handlers) setProviderBudget(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) setProviderBudget(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Provider    *string             `json:"provider"`
 		BudgetLimit *float64            `json:"budget_limit"`
@@ -68,7 +68,7 @@ func (h *Handlers) setProviderBudget(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handlers) deleteProviderBudget(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) deleteProviderBudget(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("provider")
 	found, err := h.limits.Find(r.Context(), limits.ScopeProvider, []string{name})
 	if err != nil {

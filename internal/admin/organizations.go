@@ -55,7 +55,7 @@ func organizationRow(o auth.Organization, policy limits.Policy, teams []string, 
 	return r
 }
 
-func (h *Handlers) organizationRows(ctx context.Context, orgs []auth.Organization) ([]row, error) {
+func (h *directoryHandlers) organizationRows(ctx context.Context, orgs []auth.Organization) ([]row, error) {
 	ids := make([]string, len(orgs))
 	for i, o := range orgs {
 		ids[i] = o.OrganizationID
@@ -83,7 +83,7 @@ func organizationNotFound(id string) core.ProxyError {
 	return core.ProxyError{Status: http.StatusNotFound, Type: "not_found", Param: "organization_id", Message: "Organization not found. organization_id=" + id}
 }
 
-func (h *Handlers) listOrganizations(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) listOrganizations(w http.ResponseWriter, r *http.Request) {
 	if !principal(r.Context()).CanViewAll() {
 		core.WriteJSON(w, http.StatusOK, []row{})
 		return
@@ -101,7 +101,7 @@ func (h *Handlers) listOrganizations(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, nonNilRows(rows))
 }
 
-func (h *Handlers) organizationInfo(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) organizationInfo(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("organization_id")
 	if id == "" {
 		validationError{{Type: "missing", Loc: []any{"query", "organization_id"}, Msg: "Field required", Input: nil}}.write(w)
@@ -123,7 +123,7 @@ func (h *Handlers) organizationInfo(w http.ResponseWriter, r *http.Request) {
 	h.writeOrganization(w, r, org)
 }
 
-func (h *Handlers) writeOrganization(w http.ResponseWriter, r *http.Request, org auth.Organization) {
+func (h *directoryHandlers) writeOrganization(w http.ResponseWriter, r *http.Request, org auth.Organization) {
 	rows, err := h.organizationRows(r.Context(), []auth.Organization{org})
 	if err != nil {
 		h.internalError(w, r, err)
@@ -132,7 +132,7 @@ func (h *Handlers) writeOrganization(w http.ResponseWriter, r *http.Request, org
 	core.WriteJSON(w, http.StatusOK, rows[0])
 }
 
-func (h *Handlers) newOrganization(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) newOrganization(w http.ResponseWriter, r *http.Request) {
 	var req organizationRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -156,7 +156,7 @@ func (h *Handlers) newOrganization(w http.ResponseWriter, r *http.Request) {
 	h.finishOrganizationWrite(w, r, created, "", err)
 }
 
-func (h *Handlers) updateOrganization(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) updateOrganization(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("organization_id")
 	var req organizationRequest
 	if _, ok := requestBody(w, r, &req); !ok {
@@ -176,7 +176,7 @@ func (h *Handlers) updateOrganization(w http.ResponseWriter, r *http.Request) {
 	h.finishOrganizationWrite(w, r, updated, id, err)
 }
 
-func (h *Handlers) finishOrganizationWrite(w http.ResponseWriter, r *http.Request, org auth.Organization, id string, err error) {
+func (h *directoryHandlers) finishOrganizationWrite(w http.ResponseWriter, r *http.Request, org auth.Organization, id string, err error) {
 	var invalid *limits.InvalidError
 	switch {
 	case err == nil:
@@ -190,7 +190,7 @@ func (h *Handlers) finishOrganizationWrite(w http.ResponseWriter, r *http.Reques
 	}
 }
 
-func (h *Handlers) deleteOrganizations(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) deleteOrganizations(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		OrganizationIDs *[]string `json:"organization_ids"`
 	}
@@ -238,7 +238,7 @@ func invalidOrganizationRole(role string) core.ProxyError {
 	return proxyError(400, fmt.Sprintf("Invalid role. Must be one of: %v", organizationRoles))
 }
 
-func (h *Handlers) addOrganizationMember(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) addOrganizationMember(w http.ResponseWriter, r *http.Request) {
 	var req organizationMemberRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -275,7 +275,7 @@ func (h *Handlers) addOrganizationMember(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func (h *Handlers) updateOrganizationMember(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) updateOrganizationMember(w http.ResponseWriter, r *http.Request) {
 	var req organizationMemberRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -307,7 +307,7 @@ func (h *Handlers) updateOrganizationMember(w http.ResponseWriter, r *http.Reque
 	core.WriteJSON(w, http.StatusOK, row{"organization_id": *req.OrganizationID, "user_id": *req.UserID, "user_role": *req.Role})
 }
 
-func (h *Handlers) deleteOrganizationMember(w http.ResponseWriter, r *http.Request) {
+func (h *directoryHandlers) deleteOrganizationMember(w http.ResponseWriter, r *http.Request) {
 	var req organizationMemberRequest
 	raw, ok := requestBody(w, r, &req)
 	if !ok {
@@ -331,7 +331,7 @@ func (h *Handlers) deleteOrganizationMember(w http.ResponseWriter, r *http.Reque
 	core.WriteJSON(w, http.StatusOK, row{"organization_id": *req.OrganizationID, "user_id": *req.UserID, "message": "Member removed from organization"})
 }
 
-func (h *Handlers) writeOrganizationMemberError(w http.ResponseWriter, r *http.Request, orgID, userID string, err error) {
+func (h *directoryHandlers) writeOrganizationMemberError(w http.ResponseWriter, r *http.Request, orgID, userID string, err error) {
 	switch {
 	case errors.Is(err, auth.ErrOrganizationNotFound):
 		organizationNotFound(orgID).Write(w)
@@ -349,7 +349,7 @@ func (h *Handlers) writeOrganizationMemberError(w http.ResponseWriter, r *http.R
 // memberUserID 는 user_id 나 user_email 로 찾은 사용자 id 다. 둘 다 없으면 errNoMemberRef
 var errNoMemberRef = errors.New("user_id 나 user_email 이 필요하다")
 
-func (h *Handlers) memberUserID(ctx context.Context, userID, email *string) (string, error) {
+func (h *directoryHandlers) memberUserID(ctx context.Context, userID, email *string) (string, error) {
 	switch {
 	case userID != nil && *userID != "":
 		return *userID, nil
@@ -363,7 +363,7 @@ func (h *Handlers) memberUserID(ctx context.Context, userID, email *string) (str
 	return "", errNoMemberRef
 }
 
-func (h *Handlers) writeMemberLookupError(w http.ResponseWriter, r *http.Request, err error) {
+func (h *directoryHandlers) writeMemberLookupError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, errNoMemberRef):
 		proxyError(400, "Either user_id or user_email must be provided").Write(w)
@@ -378,7 +378,7 @@ func (h *Handlers) writeMemberLookupError(w http.ResponseWriter, r *http.Request
 
 // organizationCapError 는 팀의 모델·예산·RPM·TPM 이 조직 상한을 넘는지다. 문제가 있으면 사용자에게 보일 문구를, 아니면 빈 문자열을 돌려준다.
 // 조직이 없으면 "Organization not found" 문구다. 보내지 않은 값(nil)은 검사하지 않는다
-func (h *Handlers) organizationCapError(ctx context.Context, orgID string, models []string, maxBudget *float64, tpm, rpm *int64) (string, error) {
+func (h *directoryHandlers) organizationCapError(ctx context.Context, orgID string, models []string, maxBudget *float64, tpm, rpm *int64) (string, error) {
 	org, err := h.organizations.Find(ctx, orgID)
 	switch {
 	case errors.Is(err, auth.ErrOrganizationNotFound):
@@ -412,7 +412,7 @@ func (h *Handlers) organizationCapError(ctx context.Context, orgID string, model
 
 // teamOrganizationCheck 는 팀을 고칠 때의 조직 검사다. 조직이나 상한이 걸린 값(모델·예산·RPM·TPM)을 보냈을 때만 한다.
 // 고칠 팀이 없으면 검사하지 않는다(그 오류는 고치는 쪽이 낸다)
-func (h *Handlers) teamOrganizationCheck(ctx context.Context, req teamUpdate) (string, error) {
+func (h *directoryHandlers) teamOrganizationCheck(ctx context.Context, req teamUpdate) (string, error) {
 	if req.TeamID == nil || !(req.OrganizationID.Set || req.Models.Set || req.MaxBudget.Set || req.TPMLimit.Set || req.RPMLimit.Set) {
 		return "", nil
 	}

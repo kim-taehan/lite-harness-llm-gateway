@@ -17,7 +17,7 @@ import (
 const maxHubPageSize = 100 // litellm 목록 경로의 한 쪽 상한
 
 // publicHubRows 는 공개 그룹 가운데 쓸 수 있는 배포가 있는 것을 거른 행이다
-func (h *Handlers) publicHubRows(r *http.Request) ([]row, error) {
+func (h *platformHandlers) publicHubRows(r *http.Request) ([]row, error) {
 	stored, err := h.settings.Get(r.Context(), modelHubSetting)
 	if err != nil {
 		return nil, err
@@ -48,7 +48,7 @@ func (h *Handlers) publicHubRows(r *http.Request) ([]row, error) {
 	return rows, nil
 }
 
-func (h *Handlers) publicModelHub(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) publicModelHub(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.publicHubRows(r)
 	if err != nil {
 		h.internalError(w, r, err)
@@ -66,7 +66,7 @@ func (h *Handlers) publicModelHub(w http.ResponseWriter, r *http.Request) {
 }
 
 // publicModelHubFacet 은 필터 드롭다운 값(제공자·모드·기능)이다. 목록과 같은 필터를 받는다
-func (h *Handlers) publicModelHubFacet(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) publicModelHubFacet(w http.ResponseWriter, r *http.Request) {
 	facet := r.PathValue("facet")
 	if facet != "providers" && facet != "modes" && facet != "features" {
 		core.WriteRouteNotFound(w)

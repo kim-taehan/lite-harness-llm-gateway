@@ -32,7 +32,7 @@ func accessGroupNames(d inference.Deployment) []string {
 	return names
 }
 
-func (h *Handlers) listAccessGroups(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) listAccessGroups(w http.ResponseWriter, r *http.Request) {
 	all, err := h.deployments.All(r.Context())
 	if err != nil {
 		h.internalError(w, r, err)
@@ -51,7 +51,7 @@ func (h *Handlers) listAccessGroups(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, row{"access_groups": rows})
 }
 
-func (h *Handlers) accessGroupInfo(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) accessGroupInfo(w http.ResponseWriter, r *http.Request) {
 	all, err := h.deployments.All(r.Context())
 	if err != nil {
 		h.internalError(w, r, err)

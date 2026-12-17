@@ -20,7 +20,7 @@ func configTarget(*http.Request, map[string]any, map[string]any) []string {
 	return []string{"general_settings"}
 }
 
-func (h *Handlers) getAllowedIPs(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) getAllowedIPs(w http.ResponseWriter, r *http.Request) {
 	list, err := h.ipAllow.List(r.Context())
 	if err != nil {
 		h.internalError(w, r, err)
@@ -29,7 +29,7 @@ func (h *Handlers) getAllowedIPs(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, row{"data": list})
 }
 
-func (h *Handlers) addAllowedIP(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) addAllowedIP(w http.ResponseWriter, r *http.Request) {
 	entry, ok := h.allowedIPEntry(w, r)
 	if !ok {
 		return
@@ -47,7 +47,7 @@ func (h *Handlers) addAllowedIP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Handlers) deleteAllowedIP(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) deleteAllowedIP(w http.ResponseWriter, r *http.Request) {
 	entry, ok := h.allowedIPEntry(w, r)
 	if !ok {
 		return
@@ -66,7 +66,7 @@ func (h *Handlers) deleteAllowedIP(w http.ResponseWriter, r *http.Request) {
 }
 
 // allowedIPEntry 는 요청 본문의 ip 다. 없으면 FastAPI 와 같은 422 를 쓴다
-func (h *Handlers) allowedIPEntry(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (h *platformHandlers) allowedIPEntry(w http.ResponseWriter, r *http.Request) (string, bool) {
 	var req struct {
 		IP *string `json:"ip"`
 	}

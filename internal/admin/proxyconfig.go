@@ -20,7 +20,7 @@ import (
 const bodyLoggingDescription = "If True, stores request messages and responses in spend logs. Default is False."
 
 // configList 는 GET /config/list 다. litellm 은 관리자·읽기 전용 관리자만 부른다
-func (h *Handlers) configList(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) configList(w http.ResponseWriter, r *http.Request) {
 	if configType := r.URL.Query().Get("config_type"); configType != "general_settings" {
 		validationError{{Type: "literal_error", Loc: []any{"query", "config_type"}, Msg: "Input should be 'general_settings'", Input: configType}}.write(w)
 		return
@@ -42,7 +42,7 @@ func (h *Handlers) configList(w http.ResponseWriter, r *http.Request) {
 // updateConfig 는 POST /config/update 다. general_settings.store_prompts_in_spend_logs 와 router_settings 의 재시도·쿨다운·폴백 칸만 바꿀 수 있다.
 // litellm 처럼 general_settings 의 값이 null 인 칸은 보내지 않은 것으로 본다(router_settings 의 null 은 기본값으로 되돌린다).
 // 지원하지 않는 칸이 하나라도 있거나 값이 틀리면 아무것도 바꾸지 않는다
-func (h *Handlers) updateConfig(w http.ResponseWriter, r *http.Request) {
+func (h *platformHandlers) updateConfig(w http.ResponseWriter, r *http.Request) {
 	var req map[string]any
 	if _, ok := requestBody(w, r, &req); !ok {
 		return
