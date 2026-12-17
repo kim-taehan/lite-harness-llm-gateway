@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"llm-gateway/internal/core"
 )
 
@@ -101,18 +103,16 @@ func (p *Policies) Find(ctx context.Context, scope Scope, ids []string) (map[str
 	if len(ids) == 0 {
 		return result, nil
 	}
-	rows, err := p.db.Q(ctx).Query(ctx, `
-		SELECT target_id, max_budget, soft_budget, spend, tpm_limit, tpd_limit, rpm_limit, max_parallel_requests, budget_duration, budget_reset_at
-		FROM limit_policy WHERE scope = $1 AND target_id = ANY($2)`, scope, ids)
+	rows, err := p.db.Q(ctx).Query(ctx,
+		"SELECT target_id, "+policyColumns+" FROM limit_policy WHERE scope = $1 AND target_id = ANY($2)", scope, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		var pol Policy
-		if err := rows.Scan(&id, &pol.MaxBudget, &pol.SoftBudget, &pol.Spend, &pol.TPMLimit, &pol.TPDLimit, &pol.RPMLimit,
-			&pol.MaxParallelRequests, &pol.BudgetDuration, &pol.BudgetResetAt); err != nil {
+		pol, err := scanPolicy(rows, &id)
+		if err != nil {
 			return nil, err
 		}
 		result[id] = pol
@@ -140,9 +140,8 @@ func (p *Policies) FindSubject(ctx context.Context, wanted []target) (map[target
 	for _, t := range wanted {
 		scopes, ids = append(scopes, string(t.scope)), append(ids, t.id)
 	}
-	rows, err := p.db.Q(ctx).Query(ctx, `
-		SELECT l.scope, l.target_id, l.max_budget, l.soft_budget, l.spend, l.tpm_limit, l.tpd_limit, l.rpm_limit, l.max_parallel_requests, l.budget_duration, l.budget_reset_at
-		FROM limit_policy l JOIN unnest($1::text[], $2::text[]) AS want(scope, target_id) USING (scope, target_id)`, scopes, ids)
+	rows, err := p.db.Q(ctx).Query(ctx, "SELECT l.scope, l.target_id, "+policyColumns+
+		" FROM limit_policy l JOIN unnest($1::text[], $2::text[]) AS want(scope, target_id) USING (scope, target_id)", scopes, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -150,14 +149,24 @@ func (p *Policies) FindSubject(ctx context.Context, wanted []target) (map[target
 	result := map[target]Policy{}
 	for rows.Next() {
 		var t target
-		var pol Policy
-		if err := rows.Scan(&t.scope, &t.id, &pol.MaxBudget, &pol.SoftBudget, &pol.Spend, &pol.TPMLimit, &pol.TPDLimit, &pol.RPMLimit,
-			&pol.MaxParallelRequests, &pol.BudgetDuration, &pol.BudgetResetAt); err != nil {
+		pol, err := scanPolicy(rows, &t.scope, &t.id)
+		if err != nil {
 			return nil, err
 		}
 		result[t] = pol
 	}
 	return result, rows.Err()
+}
+
+// policyColumns 는 limit_policy 의 한도 열이다. 순서는 scanPolicy 와 같아야 한다
+const policyColumns = "max_budget, soft_budget, spend, tpm_limit, tpd_limit, rpm_limit, max_parallel_requests, budget_duration, budget_reset_at"
+
+// scanPolicy 는 앞쪽 키 열(keys)에 이어 policyColumns 를 읽는다
+func scanPolicy(row pgx.Row, keys ...any) (Policy, error) {
+	var pol Policy
+	err := row.Scan(append(keys, &pol.MaxBudget, &pol.SoftBudget, &pol.Spend, &pol.TPMLimit, &pol.TPDLimit, &pol.RPMLimit,
+		&pol.MaxParallelRequests, &pol.BudgetDuration, &pol.BudgetResetAt)...)
+	return pol, err
 }
 
 // SoftBudgetExceeded 는 사용액이 소프트 예산 이상인 대상 수를 종류별로 센다(litellm 의 소프트 예산 알림 조건과 같다). 없는 종류는 0 이다

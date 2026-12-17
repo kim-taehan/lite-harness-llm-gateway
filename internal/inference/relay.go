@@ -265,47 +265,31 @@ func (h *Handlers) relayWhole(w http.ResponseWriter, resp *http.Response, x *exc
 func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *http.Response, x *exchange, clientWantsUsage bool, keepalive time.Duration, guard *streamGuard) {
 	h.setLitellmHeaders(w.Header(), x, nil) // 비용은 스트림이 끝나야 알므로 싣지 않는다
 	startSSE(w)
-	flusher := http.NewResponseController(w)
+	out := newSSEWriter(w)
 
 	next, stop := streamReader(resp.Body, keepalive)
 	defer stop()
-	skipBlank := false
-	atBoundary := true // 마지막으로 쓴 줄이 이벤트 끝이다. ping 을 이벤트 한가운데 끼우지 않는다
 	for {
 		line, idle, err := next()
 		if idle {
-			if !atBoundary {
-				continue
-			}
-			if _, werr := w.Write(ssePing); werr != nil {
+			if out.ping() != nil {
 				x.cancel()
 				return
 			}
-			_ = flusher.Flush()
 			continue
 		}
 		if len(line) > 0 {
-			out, keep, blocked := h.streamLine(line, x, clientWantsUsage, guard)
+			fixed, keep, blocked := h.streamLine(line, x, clientWantsUsage, guard)
 			if blocked != nil {
 				h.blockStream(w, x, blocked)
-				_ = flusher.Flush()
+				out.flush()
 				return // defer 가 업스트림 본문을 닫아 업스트림도 끊긴다
 			}
-			switch {
-			case !keep:
-				skipBlank = true // 걸러 낸 이벤트의 끝 빈 줄도 보내지 않는다
-			case skipBlank && len(bytes.TrimSpace(out)) == 0:
-				skipBlank = false
-			default:
-				skipBlank = false
-				if _, werr := w.Write(out); werr != nil {
-					x.cancel()
-					return // 클라이언트가 끊었다. defer 가 업스트림 본문을 닫는다
-				}
-				atBoundary = len(bytes.TrimSpace(out)) == 0
-				if atBoundary {
-					_ = flusher.Flush() // 이벤트 끝(빈 줄)
-				}
+			if !keep {
+				out.drop()
+			} else if out.write(fixed) != nil {
+				x.cancel()
+				return // 클라이언트가 끊었다. defer 가 업스트림 본문을 닫는다
 			}
 		}
 		if err != nil {
@@ -316,10 +300,62 @@ func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *htt
 				h.logger.Warn("업스트림 스트림이 중간에 끊겼다", "err", err)
 				x.fail(502, "upstream_error")
 			}
-			_ = flusher.Flush()
+			out.flush()
 			return
 		}
 	}
+}
+
+// sseWriter 는 SSE 줄을 클라이언트에 쓰고 이벤트 끝(빈 줄)마다 내보낸다.
+// 걸러 낸 이벤트는 끝 빈 줄까지 보내지 않고, ping 은 이벤트 사이에만 끼운다
+type sseWriter struct {
+	w         http.ResponseWriter
+	flusher   *http.ResponseController
+	skipBlank bool // 바로 앞 이벤트를 걸러 냈다. 그 이벤트의 끝 빈 줄도 보내지 않는다
+	// atBoundary 는 마지막으로 쓴 줄이 이벤트 끝이라는 뜻이다. ping 을 이벤트 한가운데 끼우지 않는다
+	atBoundary bool
+}
+
+func newSSEWriter(w http.ResponseWriter) *sseWriter {
+	return &sseWriter{w: w, flusher: http.NewResponseController(w), atBoundary: true}
+}
+
+// drop 은 지금 이벤트를 보내지 않는다고 표시한다
+func (s *sseWriter) drop() { s.skipBlank = true }
+
+// write 는 한 줄을 쓴다. 쓰기 오류는 클라이언트가 끊었다는 뜻이다
+func (s *sseWriter) write(line []byte) error {
+	blank := len(bytes.TrimSpace(line)) == 0
+	if s.skipBlank {
+		s.skipBlank = false
+		if blank {
+			return nil
+		}
+	}
+	if _, err := s.w.Write(line); err != nil {
+		return err
+	}
+	s.atBoundary = blank
+	if blank {
+		s.flush()
+	}
+	return nil
+}
+
+// ping 은 이벤트 사이일 때만 ": ping" 을 쓰고 내보낸다
+func (s *sseWriter) ping() error {
+	if !s.atBoundary {
+		return nil
+	}
+	if _, err := s.w.Write(ssePing); err != nil {
+		return err
+	}
+	s.flush()
+	return nil
+}
+
+func (s *sseWriter) flush() {
+	_ = s.flusher.Flush() // 내보내기 실패는 클라이언트가 끊은 것이고, 다음 쓰기가 오류로 알린다
 }
 
 // streamLine 은 SSE 한 줄을 고친다: model 을 요청 이름으로, usage 를 기록하고, guard 가 있으면 모델이 쓴 글을 가린다.
