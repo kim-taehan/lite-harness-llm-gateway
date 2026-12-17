@@ -437,63 +437,78 @@ func (u *Users) upsertSSOUser(ctx context.Context, c oidcClaims) (User, error) {
 	}
 	var result User
 	err := u.db.InTx(ctx, func(ctx context.Context) error {
-		// 관리자가 SSO 계정을 기존 계정에 합치면(MergeSSO) user_id·이메일이 클레임과 달라도 sub 로 그 계정에 들어온다.
-		// 빈 sub 로는 찾지 않는다(빈 값이 묶인 계정에 들어오면 안 된다)
-		existing, err := u.findBySSOSubject(ctx, c.Subject)
-		if errors.Is(err, ErrUserNotFound) {
-			existing, err = u.Find(ctx, userID)
-		}
-		if errors.Is(err, ErrUserNotFound) && email != "" {
-			// litellm 에서 옮긴 사용자는 user_id 가 UUID 라 이메일로 한 번 더 찾는다. 묶어도 되는지는 아래 검사가 같게 본다
-			existing, err = u.FindByEmail(ctx, email)
-		}
-		if errors.Is(err, ErrUserNotFound) {
-			// 관리자가 지운 사용자는 토큰이 아직 유효해도 다시 만들지 않는다(SEC-05)
-			var deleted bool
-			if err := u.db.Q(ctx).QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM deleted_user WHERE user_id = $1 OR sso_user_id = $2)",
-				userID, c.Subject).Scan(&deleted); err != nil {
-				return err
-			}
-			if deleted {
-				return errSSOUserDeleted
-			}
-			role, models, teams, err := u.newUserDefaults(ctx)
-			if err != nil {
-				return err
-			}
-			result, err = u.one(ctx, `
-				INSERT INTO app_user (user_id, user_email, user_alias, user_role, models, sso_user_id, metadata)
-				VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+userColumns,
-				userID, nullIfEmpty(email), nullIfEmpty(alias), role, models, c.Subject, map[string]any{"auth_provider": "generic"})
-			if err != nil {
-				return err
-			}
-			// 지워진 팀은 건너뛴다(설정에 남은 팀 하나 때문에 로그인이 막히면 안 된다)
-			_, err = u.db.Q(ctx).Exec(ctx, `
-				INSERT INTO team_member (team_id, user_id, role)
-				SELECT team_id, $1, $2 FROM team WHERE team_id = ANY($3) ON CONFLICT DO NOTHING`, result.UserID, TeamRoleUser, teams)
-			return err
-		}
-		if err != nil {
-			return err
-		}
-		// 이메일만 같다고 남의 계정에 들어오면 안 된다. 이미 다른 SSO 주체에 묶인 계정은 거부하고,
-		// 아직 SSO 에 묶이지 않은 계정(관리자가 만든 계정)은 IdP 가 이메일을 확인하지 않았으면 묶지 않는다(litellm 은 둘 다 안 본다, 설계 9장)
+		existing, err := u.findSSOAccount(ctx, c.Subject, userID, email)
 		switch {
-		case existing.Disabled():
-			return errUserDisabled
-		case existing.SSOUserID != nil && *existing.SSOUserID != c.Subject:
-			return errSSOSubjectMismatch
-		case existing.SSOUserID == nil && c.EmailVerified != nil && !*c.EmailVerified:
-			return errSSOEmailUnverified
+		case errors.Is(err, ErrUserNotFound):
+			result, err = u.createSSOUser(ctx, c.Subject, userID, email, alias)
+		case err == nil:
+			result, err = u.linkSSOUser(ctx, existing, c, email, alias)
 		}
-		result, err = u.one(ctx, `
-			UPDATE app_user SET user_email = coalesce($2, user_email), user_alias = coalesce(user_alias, $3),
-			       sso_user_id = coalesce(sso_user_id, $4), updated_at = now()
-			WHERE user_id = $1 RETURNING `+userColumns, existing.UserID, nullIfEmpty(email), nullIfEmpty(alias), c.Subject)
 		return err
 	})
 	return result, err
+}
+
+// findSSOAccount 는 SSO 로그인이 들어갈 기존 계정을 sub → user_id → 이메일 순서로 찾는다. 없으면 ErrUserNotFound
+func (u *Users) findSSOAccount(ctx context.Context, subject, userID, email string) (User, error) {
+	// 관리자가 SSO 계정을 기존 계정에 합치면(MergeSSO) user_id·이메일이 클레임과 달라도 sub 로 그 계정에 들어온다.
+	// 빈 sub 로는 찾지 않는다(빈 값이 묶인 계정에 들어오면 안 된다)
+	existing, err := u.findBySSOSubject(ctx, subject)
+	if errors.Is(err, ErrUserNotFound) {
+		existing, err = u.Find(ctx, userID)
+	}
+	if errors.Is(err, ErrUserNotFound) && email != "" {
+		// litellm 에서 옮긴 사용자는 user_id 가 UUID 라 이메일로 한 번 더 찾는다. 묶어도 되는지는 linkSSOUser 의 검사가 같게 본다
+		existing, err = u.FindByEmail(ctx, email)
+	}
+	return existing, err
+}
+
+// createSSOUser 는 처음 들어온 SSO 사용자를 "새 사용자 기본값"(역할·모델·팀)으로 만든다
+func (u *Users) createSSOUser(ctx context.Context, subject, userID, email, alias string) (User, error) {
+	// 관리자가 지운 사용자는 토큰이 아직 유효해도 다시 만들지 않는다(SEC-05)
+	var deleted bool
+	if err := u.db.Q(ctx).QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM deleted_user WHERE user_id = $1 OR sso_user_id = $2)",
+		userID, subject).Scan(&deleted); err != nil {
+		return User{}, err
+	}
+	if deleted {
+		return User{}, errSSOUserDeleted
+	}
+	role, models, teams, err := u.newUserDefaults(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	created, err := u.one(ctx, `
+		INSERT INTO app_user (user_id, user_email, user_alias, user_role, models, sso_user_id, metadata)
+		VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING `+userColumns,
+		userID, nullIfEmpty(email), nullIfEmpty(alias), role, models, subject, map[string]any{"auth_provider": "generic"})
+	if err != nil {
+		return User{}, err
+	}
+	// 지워진 팀은 건너뛴다(설정에 남은 팀 하나 때문에 로그인이 막히면 안 된다)
+	_, err = u.db.Q(ctx).Exec(ctx, `
+		INSERT INTO team_member (team_id, user_id, role)
+		SELECT team_id, $1, $2 FROM team WHERE team_id = ANY($3) ON CONFLICT DO NOTHING`, created.UserID, TeamRoleUser, teams)
+	return created, err
+}
+
+// linkSSOUser 는 기존 계정에 SSO 주체를 잇고 이메일·별칭을 채운다. 역할은 바꾸지 않는다
+func (u *Users) linkSSOUser(ctx context.Context, existing User, c oidcClaims, email, alias string) (User, error) {
+	// 이메일만 같다고 남의 계정에 들어오면 안 된다. 이미 다른 SSO 주체에 묶인 계정은 거부하고,
+	// 아직 SSO 에 묶이지 않은 계정(관리자가 만든 계정)은 IdP 가 이메일을 확인하지 않았으면 묶지 않는다(litellm 은 둘 다 안 본다, 설계 9장)
+	switch {
+	case existing.Disabled():
+		return User{}, errUserDisabled
+	case existing.SSOUserID != nil && *existing.SSOUserID != c.Subject:
+		return User{}, errSSOSubjectMismatch
+	case existing.SSOUserID == nil && c.EmailVerified != nil && !*c.EmailVerified:
+		return User{}, errSSOEmailUnverified
+	}
+	return u.one(ctx, `
+		UPDATE app_user SET user_email = coalesce($2, user_email), user_alias = coalesce(user_alias, $3),
+		       sso_user_id = coalesce(sso_user_id, $4), updated_at = now()
+		WHERE user_id = $1 RETURNING `+userColumns, existing.UserID, nullIfEmpty(email), nullIfEmpty(alias), c.Subject)
 }
 
 // DefaultUserParamsSetting 은 대시보드 "Default User Settings" 가 저장하는 core.Settings 이름이다(litellm default_internal_user_params).

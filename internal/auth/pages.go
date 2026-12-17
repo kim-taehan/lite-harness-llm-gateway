@@ -67,5 +67,6 @@ func writePage(w http.ResponseWriter, status int, name string, p page) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
+	// 템플릿은 기동 때 Must 로 검사하고 이름은 호출부의 상수라, 실행 오류는 쓰기 실패(클라이언트가 끊음)뿐이다. 상태 코드는 이미 보냈다
 	_ = pageTemplates.ExecuteTemplate(w, name, p)
 }
