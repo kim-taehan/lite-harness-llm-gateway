@@ -144,70 +144,88 @@ func (u *UsageRecorder) Close() {
 // spend 는 spend = spend + ? 로 더해 여러 인스턴스가 같은 행을 갱신해도 맞는다(설계 7장)
 func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
 	return u.db.InTx(ctx, func(ctx context.Context) error {
-		q := u.db.Q(ctx)
-		rows := make([][]any, len(batch))
-		spend := map[[2]string]float64{}
-		modelSpend := map[[3]string]float64{}
-		for i, e := range batch {
-			source := "provider"
-			if e.Estimated {
-				source = "estimate"
-			}
-			rows[i] = []any{e.RequestID, e.CreatedAt, nullable(e.KeyToken), nullable(e.UserID), nullable(e.TeamID), e.Model, nullable(e.DeploymentID),
-				e.PromptTokens, e.CompletionTokens, source, e.Cost, e.Status, e.HTTPStatus, nullable(e.ErrorCode), e.LatencyMS, e.TTFTMS, nullable(e.SessionID)}
-			if e.Cost > 0 {
-				// 사용액은 한도를 본 대상과 같은 목록에 쌓는다(범위를 더하면 Subject.targets 한 곳만 고친다)
-				for _, t := range e.subject().targets() {
-					spend[[2]string{string(t.scope), t.id}] += e.Cost
-					modelSpend[[3]string{string(t.scope), t.id, e.Model}] += e.Cost
-				}
-				// 프로바이더 예산은 요청 단위 한도가 아니라 배포를 고를 때 보므로 사용액에만 쌓는다
-				if e.Provider != "" {
-					spend[[2]string{string(ScopeProvider), e.Provider}] += e.Cost
-				}
-			}
-		}
-		tx, ok := q.(pgx.Tx)
+		tx, ok := u.db.Q(ctx).(pgx.Tx)
 		if !ok {
 			return fmt.Errorf("트랜잭션 밖에서 불렸다")
 		}
-		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"request_log"}, []string{"request_id", "created_at", "key_token", "user_id", "team_id", "model",
-			"deployment_id", "prompt_tokens", "completion_tokens", "usage_source", "cost", "status", "http_status", "error_code", "latency_ms", "ttft_ms", "session_id"},
-			pgx.CopyFromRows(rows)); err != nil {
-			return fmt.Errorf("request_log: %w", err)
+		if err := insertLogs(ctx, tx, batch); err != nil {
+			return err
 		}
-		if bodies := bodyRows(batch); len(bodies) > 0 {
-			if _, err := tx.CopyFrom(ctx, pgx.Identifier{"request_body"}, []string{"request_id", "messages", "response", "proxy_server_request"},
-				pgx.CopyFromRows(bodies)); err != nil {
-				return fmt.Errorf("request_body: %w", err)
-			}
-		}
-		// 행은 늘 같은 순서(정렬한 키 순)로 갱신한다. 맵 순서대로 하면 두 인스턴스가 같은 행을 반대 순서로 잠가 교착이 나고 배치가 통째로 사라진다
-		for _, target := range slices.SortedFunc(maps.Keys(spend), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
-			amount := spend[target]
-			// 고객과 태그는 호출자가 요청에 적는 값이라, 등록한 것만 행을 만든다(아무 값이나 보내 행을 늘리지 못하게)
-			if _, err := q.Exec(ctx, `
-				INSERT INTO limit_policy (scope, target_id, spend)
-				SELECT $1::text, $2::text, $3::numeric
-				WHERE ($1::text <> 'end_user' OR EXISTS (SELECT 1 FROM customer WHERE user_id = $2::text))
-				  AND ($1::text <> 'tag' OR EXISTS (SELECT 1 FROM tag WHERE name = $2::text))
-				  AND ($1::text <> 'provider' OR EXISTS (SELECT 1 FROM limit_policy WHERE scope = 'provider' AND target_id = $2::text))
-				ON CONFLICT (scope, target_id) DO UPDATE SET spend = limit_policy.spend + EXCLUDED.spend, updated_at = now()`,
-				target[0], target[1], amount); err != nil {
-				return fmt.Errorf("spend: %w", err)
-			}
-		}
-		// 모델별 한도가 이미 있는 (대상, 모델)에만 더한다. 없으면 갱신되는 행이 없다
-		for _, target := range slices.SortedFunc(maps.Keys(modelSpend), func(a, b [3]string) int { return slices.Compare(a[:], b[:]) }) {
-			amount := modelSpend[target]
-			if _, err := q.Exec(ctx, `
-				UPDATE limit_model_policy SET spend = spend + $4, updated_at = now() WHERE scope = $1 AND target_id = $2 AND model = $3`,
-				target[0], target[1], target[2], amount); err != nil {
-				return fmt.Errorf("모델별 spend: %w", err)
-			}
-		}
-		return nil
+		return addSpend(ctx, tx, batch)
 	})
+}
+
+// insertLogs 는 request_log 와, 본문이 있는 기록의 request_body 를 넣는다
+func insertLogs(ctx context.Context, tx pgx.Tx, batch []UsageEvent) error {
+	rows := make([][]any, len(batch))
+	for i, e := range batch {
+		source := "provider"
+		if e.Estimated {
+			source = "estimate"
+		}
+		rows[i] = []any{e.RequestID, e.CreatedAt, nullable(e.KeyToken), nullable(e.UserID), nullable(e.TeamID), e.Model, nullable(e.DeploymentID),
+			e.PromptTokens, e.CompletionTokens, source, e.Cost, e.Status, e.HTTPStatus, nullable(e.ErrorCode), e.LatencyMS, e.TTFTMS, nullable(e.SessionID)}
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"request_log"}, []string{"request_id", "created_at", "key_token", "user_id", "team_id", "model",
+		"deployment_id", "prompt_tokens", "completion_tokens", "usage_source", "cost", "status", "http_status", "error_code", "latency_ms", "ttft_ms", "session_id"},
+		pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("request_log: %w", err)
+	}
+	if bodies := bodyRows(batch); len(bodies) > 0 {
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"request_body"}, []string{"request_id", "messages", "response", "proxy_server_request"},
+			pgx.CopyFromRows(bodies)); err != nil {
+			return fmt.Errorf("request_body: %w", err)
+		}
+	}
+	return nil
+}
+
+// spendOf 는 배치의 사용액을 (범위, 대상)별, (범위, 대상, 모델)별로 더한 것이다
+func spendOf(batch []UsageEvent) (spend map[[2]string]float64, modelSpend map[[3]string]float64) {
+	spend, modelSpend = map[[2]string]float64{}, map[[3]string]float64{}
+	for _, e := range batch {
+		if e.Cost <= 0 {
+			continue
+		}
+		// 사용액은 한도를 본 대상과 같은 목록에 쌓는다(범위를 더하면 Subject.targets 한 곳만 고친다)
+		for _, t := range e.subject().targets() {
+			spend[[2]string{string(t.scope), t.id}] += e.Cost
+			modelSpend[[3]string{string(t.scope), t.id, e.Model}] += e.Cost
+		}
+		// 프로바이더 예산은 요청 단위 한도가 아니라 배포를 고를 때 보므로 사용액에만 쌓는다
+		if e.Provider != "" {
+			spend[[2]string{string(ScopeProvider), e.Provider}] += e.Cost
+		}
+	}
+	return spend, modelSpend
+}
+
+// addSpend 는 배치의 사용액을 한도 행에 더한다.
+// 행은 늘 같은 순서(정렬한 키 순)로 갱신한다. 맵 순서대로 하면 두 인스턴스가 같은 행을 반대 순서로 잠가 교착이 나고 배치가 통째로 사라진다
+func addSpend(ctx context.Context, tx pgx.Tx, batch []UsageEvent) error {
+	spend, modelSpend := spendOf(batch)
+	for _, target := range slices.SortedFunc(maps.Keys(spend), func(a, b [2]string) int { return slices.Compare(a[:], b[:]) }) {
+		// 고객과 태그는 호출자가 요청에 적는 값이라, 등록한 것만 행을 만든다(아무 값이나 보내 행을 늘리지 못하게)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO limit_policy (scope, target_id, spend)
+			SELECT $1::text, $2::text, $3::numeric
+			WHERE ($1::text <> 'end_user' OR EXISTS (SELECT 1 FROM customer WHERE user_id = $2::text))
+			  AND ($1::text <> 'tag' OR EXISTS (SELECT 1 FROM tag WHERE name = $2::text))
+			  AND ($1::text <> 'provider' OR EXISTS (SELECT 1 FROM limit_policy WHERE scope = 'provider' AND target_id = $2::text))
+			ON CONFLICT (scope, target_id) DO UPDATE SET spend = limit_policy.spend + EXCLUDED.spend, updated_at = now()`,
+			target[0], target[1], spend[target]); err != nil {
+			return fmt.Errorf("spend: %w", err)
+		}
+	}
+	// 모델별 한도가 이미 있는 (대상, 모델)에만 더한다. 없으면 갱신되는 행이 없다
+	for _, target := range slices.SortedFunc(maps.Keys(modelSpend), func(a, b [3]string) int { return slices.Compare(a[:], b[:]) }) {
+		if _, err := tx.Exec(ctx, `
+			UPDATE limit_model_policy SET spend = spend + $4, updated_at = now() WHERE scope = $1 AND target_id = $2 AND model = $3`,
+			target[0], target[1], target[2], modelSpend[target]); err != nil {
+			return fmt.Errorf("모델별 spend: %w", err)
+		}
+	}
+	return nil
 }
 
 // bodyRows 는 본문이 있는 기록의 request_body 행이다. jsonb 칸은 문자열로 넘겨 COPY 가 JSON 으로 읽게 한다
