@@ -53,19 +53,7 @@ func orEmptyMetadata(m map[string]any) map[string]any {
 }
 
 func (h *directoryHandlers) projectRows(ctx context.Context, projects []auth.Project) ([]row, error) {
-	ids := make([]string, len(projects))
-	for i, p := range projects {
-		ids[i] = p.ProjectID
-	}
-	policies, err := h.limits.Find(ctx, limits.ScopeProject, ids)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]row, len(projects))
-	for i, p := range projects {
-		result[i] = projectRow(p, policies[p.ProjectID])
-	}
-	return result, nil
+	return policyRows(ctx, h.limits, limits.ScopeProject, projects, func(p auth.Project) string { return p.ProjectID }, projectRow)
 }
 
 // visibleTeams 는 이 사용자가 프로젝트를 볼 수 있는 팀이다. 관리자(읽기 전용 포함)는 nil(전부), 나머지는 소속 팀이다

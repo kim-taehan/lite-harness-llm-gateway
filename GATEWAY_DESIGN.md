@@ -44,7 +44,7 @@ llm-gateway/
 ├── cmd/llm-gateway/        진입점(main.go) 하나 — app.Run 만 부른다
 └── internal/
     ├── app/        조립 지점: 설정 읽기, 모듈 라우트를 모아 auth 권한 검사로 감싸 등록, 기동·정상 종료. 모든 모듈을 가져올 수 있는 유일한 패키지
-    ├── inference/  /v1/* 라우트, 채팅 파이프라인, 배포 선택, SSE 중계, LlmProvider(인터페이스), Ollama 구현, 모델 배포 저장소(model_deployment)
+    ├── inference/  /v1/* 라우트, 채팅 파이프라인, 배포 선택, SSE 중계, 업스트림 호출(send), 모델 배포 저장소(model_deployment)
     ├── auth/       키 검증(+캐시), Keycloak JWT, SSO, 라우트 권한 검사(Guard), 키·사용자·팀 발급·조회와 그 저장소(api_key, app_user, team, team_member)
     ├── limits/     예산·RPM/TPM/동시성 검사, 사용량 기록, CounterStore(인터페이스)·메모리/Redis 구현, 한도·사용량 저장소(limit_policy, request_log)
     ├── admin/      대시보드용 litellm 모양 관리 라우트, 빈 응답 핸들러. 자기 테이블은 `audit_log` 하나이고, 나머지는 다른 모듈의 공개 API 를 부른다
@@ -62,7 +62,7 @@ llm-gateway/
   - 선언 타입(`Route`, `Access`, `Role`)은 `core` 에 둔다. `core` 의 헬스 라우트도 선언해야 하는데 `core` 는 `auth` 를 볼 수 없기 때문이다. 검사(`Guard`)는 `auth` 에 있다
   - 등록되지 않은 경로는 litellm(FastAPI) 기본과 같은 `404 {"detail":"Not Found"}` 다
 - **의존은 한 방향, 순환 금지.** `app → admin → inference → auth·limits → core`. `auth` 와 `limits` 는 서로 가져오지 않는다. `cmd` 는 `app` 만 가져온다
-- **인터페이스는 바깥과 닿는 곳에만 둔다.** Ollama(`LlmProvider`), Redis(`CounterStore`), Keycloak, 시계. 인터페이스는 쓰는 쪽 패키지에 둔다(Go 관례). 모듈 안을 헥사고날 계층으로 다시 나누지 않는다
+- **인터페이스는 바깥과 닿는 곳에만 둔다.** Redis(`CounterStore`), Keycloak, 시계. 인터페이스는 쓰는 쪽 패키지에 둔다(Go 관례). 모듈 안을 헥사고날 계층으로 다시 나누지 않는다
 - **모듈 간 호출은 직접 호출이 기본이다.** 결과가 필요 없는 알림만 이벤트로 보낸다
 - **경계는 컴파일러와 테스트로 지킨다.** 순환 import 와 `internal/` 밖 참조는 Go 컴파일러가 막는다. 모듈 사이 의존 방향과 설계에 없는 모듈은 `internal/app/architecture_test.go` 가 import 를 읽어 막는다(`go test` 에 포함). 편집 시점에는 하네스 훅이 같은 규칙으로 먼저 막는다
 
@@ -461,7 +461,7 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 
 | 층 | 무엇을 | 어떻게 |
 |---|---|---|
-| 단위 | 한도 계산, 배포 선택, 오류 변환, SSE 정규화 | `runTest`, 가짜 `Clock`·`LlmProvider`·`CounterStore` |
+| 단위 | 한도 계산, 배포 선택, 오류 변환, SSE 정규화 | `go test`, 가짜 시계·`httptest` 업스트림·메모리 `CounterStore` |
 | 모듈 | 모듈 하나의 공개 API 동작 | 패키지 단위 `go test`, 다른 모듈은 인터페이스 가짜 |
 | 경계 | 순환 의존, `internal` 참조, 라우트 권한 선언 누락 | `ApplicationModules.verify()`, 라우트 검사 테스트 |
 | 계약 | OpenAI SDK 요청·응답 모양, 대시보드가 기대하는 관리 API 모양 | OpenAI SDK 실호출, 대시보드 `schema.d.ts`·litellm OpenAPI 스냅샷과 비교 |

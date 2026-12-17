@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
 	"llm-gateway/internal/auth"
@@ -21,19 +20,6 @@ func teamMemberPermissionError(route string, m auth.Membership) core.ProxyError 
 	return core.ProxyError{Status: 401, Type: "team_member_permission_error", Param: route,
 		Message: fmt.Sprintf("Team member does not have permissions for endpoint: %s. You only have access to the following endpoints: %s for team %s. "+
 			"To create keys for this team, ask a team admin to grant you access.", route, pyList(memberKeyRoutes(m.MemberPermissions)), m.TeamID)}
-}
-
-func pyList(items []string) string {
-	quoted := make([]string, len(items))
-	for i, s := range items {
-		quoted[i] = pyString(s)
-	}
-	return "[" + strings.Join(quoted, ", ") + "]"
-}
-
-// plainProxyError 는 detail 이 문자열인 HTTPException 을 litellm 이 감싼 모양이다(message 에 repr 이 없다)
-func plainProxyError(status int, message string) core.ProxyError {
-	return core.ProxyError{Status: status, Message: message, Type: "internal_server_error"}
 }
 
 func aliasTakenError(alias string) core.ProxyError {

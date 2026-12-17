@@ -33,21 +33,8 @@ func customerNotFound(id string) core.ProxyError {
 	return proxyError(400, "End User Id="+id+" does not exist in db")
 }
 
-// customerRows 는 고객들의 응답 행이다(한도는 한 번에 읽는다)
 func (h *directoryHandlers) customerRows(ctx context.Context, customers []limits.Customer) ([]row, error) {
-	ids := make([]string, len(customers))
-	for i, c := range customers {
-		ids[i] = c.UserID
-	}
-	policies, err := h.limits.Find(ctx, limits.ScopeEndUser, ids)
-	if err != nil {
-		return nil, err
-	}
-	result := make([]row, len(customers))
-	for i, c := range customers {
-		result[i] = customerRow(c, policies[c.UserID])
-	}
-	return result, nil
+	return policyRows(ctx, h.limits, limits.ScopeEndUser, customers, func(c limits.Customer) string { return c.UserID }, customerRow)
 }
 
 func (h *directoryHandlers) newCustomer(w http.ResponseWriter, r *http.Request) {

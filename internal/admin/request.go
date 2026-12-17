@@ -172,9 +172,22 @@ func pyString(v string) string {
 	return "'" + strings.ReplaceAll(escaped, "'", `\'`) + "'"
 }
 
+func pyList(items []string) string {
+	quoted := make([]string, len(items))
+	for i, s := range items {
+		quoted[i] = pyString(s)
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
 // proxyError 는 (A) 모양 오류다. message 는 litellm 처럼 {'error': …} repr 로 감싼다
 func proxyError(status int, message string) core.ProxyError {
 	return core.ProxyError{Status: status, Message: pyDict("error", message), Type: "internal_server_error"}
+}
+
+// plainProxyError 는 detail 이 문자열인 HTTPException 을 litellm 이 감싼 모양이다(message 에 repr 이 없다)
+func plainProxyError(status int, message string) core.ProxyError {
+	return core.ProxyError{Status: status, Message: message, Type: "internal_server_error"}
 }
 
 // detailError 는 (B) 모양 {"detail":{"error": …}} 이다

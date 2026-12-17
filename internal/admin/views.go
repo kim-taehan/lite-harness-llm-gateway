@@ -21,6 +21,23 @@ func modelBudgetsView(budgets map[string]limits.ModelBudget) map[string]limits.M
 	return budgets
 }
 
+// policyRows 는 항목마다 자기 한도를 붙인 응답 행이다(한도는 한 번에 읽는다)
+func policyRows[T any](ctx context.Context, policies *limits.Policies, scope limits.Scope, items []T, id func(T) string, view func(T, limits.Policy) row) ([]row, error) {
+	ids := make([]string, len(items))
+	for i, item := range items {
+		ids[i] = id(item)
+	}
+	found, err := policies.Find(ctx, scope, ids)
+	if err != nil {
+		return nil, err
+	}
+	result := make([]row, len(items))
+	for i, item := range items {
+		result[i] = view(item, found[ids[i]])
+	}
+	return result, nil
+}
+
 // teamRow 는 LiteLLM_TeamTable(litellm/models/team.py) 과 같은 필드다
 func teamRow(t auth.Team, members []auth.TeamMember, p limits.Policy) row {
 	memberRows := make([]row, 0, len(members))

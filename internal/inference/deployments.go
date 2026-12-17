@@ -42,9 +42,6 @@ type Deployment struct {
 	NewAPIKey *UpstreamKey
 }
 
-// HasAPIKey 는 업스트림 키가 저장돼 있는지다. 값은 알려 주지 않는다
-func (d Deployment) HasAPIKey() bool { return len(d.sealedKey) > 0 }
-
 // NewDeployment 는 등록할 배포다. ID 가 nil 이면 만든다
 type NewDeployment struct {
 	ID                 *string
