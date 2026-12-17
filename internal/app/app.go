@@ -88,7 +88,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	failClosed := strings.EqualFold(strings.TrimSpace(getenv("GATEWAY_LIMITS_FAIL_CLOSED")), "true")
+	failClosed := envTrue(getenv, "GATEWAY_LIMITS_FAIL_CLOSED")
 	if failClosed && counterStore != counterStoreRedis {
 		return Config{}, errors.New("GATEWAY_LIMITS_FAIL_CLOSED=true 는 GATEWAY_COUNTER_STORE=redis 일 때만 뜻이 있다(메모리 카운터는 장애가 없다)")
 	}
@@ -101,17 +101,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	sso := auth.OIDCConfig{Issuer: getenv("GATEWAY_SSO_ISSUER"), ClientID: getenv("GATEWAY_SSO_CLIENT_ID"),
-		ClientSecret: getenv("GATEWAY_SSO_CLIENT_SECRET"), PublicURL: getenv("GATEWAY_PUBLIC_URL")}
-	if sso.PublicURL == "" {
-		scheme := "http" // 직접 종단하면 브라우저가 열 주소도 https 다
-		if tlsCert != "" {
-			scheme = "https"
-		}
-		sso.PublicURL = scheme + "://localhost" + listen
-		if strings.HasPrefix(listen, "0.0.0.0:") || strings.HasPrefix(listen, "[::]:") {
-			sso.PublicURL = scheme + "://localhost:" + listen[strings.LastIndex(listen, ":")+1:]
-		}
-	}
+		ClientSecret: getenv("GATEWAY_SSO_CLIENT_SECRET"), PublicURL: cmp.Or(getenv("GATEWAY_PUBLIC_URL"), defaultPublicURL(listen, tlsCert != ""))}
 	proxies, err := auth.ParseTrustedProxies(getenv("GATEWAY_TRUSTED_PROXIES"))
 	if err != nil {
 		return Config{}, err
@@ -126,8 +116,24 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	}
 	return Config{Listen: listen, JWT: jwt, Groups: groups, MasterKey: masterKey, DatabaseURL: databaseURL, DrainTimeout: 60 * time.Second, Login: methods, SSO: sso,
 		CORS: loadCORS(getenv), TrustedProxies: proxies, CounterStore: counterStore, RedisURL: redisURL,
-		TLSCertFile: tlsCert, TLSKeyFile: tlsKey, AuditRetention: auditRetention, LimitsFailClosed: failClosed, AllowedIPsDisabled: strings.EqualFold(strings.TrimSpace(getenv("GATEWAY_ALLOWED_IPS_DISABLE")), "true"),
-		KeepIDPToken: strings.EqualFold(strings.TrimSpace(getenv("GATEWAY_SSO_KEEP_IDP_TOKEN")), "true")}, nil
+		TLSCertFile: tlsCert, TLSKeyFile: tlsKey, AuditRetention: auditRetention, LimitsFailClosed: failClosed,
+		AllowedIPsDisabled: envTrue(getenv, "GATEWAY_ALLOWED_IPS_DISABLE"), KeepIDPToken: envTrue(getenv, "GATEWAY_SSO_KEEP_IDP_TOKEN")}, nil
+}
+
+func envTrue(getenv func(string) string, name string) bool {
+	return strings.EqualFold(strings.TrimSpace(getenv(name)), "true")
+}
+
+// defaultPublicURL 은 GATEWAY_PUBLIC_URL 이 없을 때 브라우저가 열 주소다. 직접 TLS 를 종단하면 https 다
+func defaultPublicURL(listen string, tls bool) string {
+	scheme := "http"
+	if tls {
+		scheme = "https"
+	}
+	if strings.HasPrefix(listen, "0.0.0.0:") || strings.HasPrefix(listen, "[::]:") {
+		listen = listen[strings.LastIndex(listen, ":"):]
+	}
+	return scheme + "://localhost" + listen
 }
 
 // loadJWT 는 GATEWAY_JWT_* 를 읽는다. GATEWAY_JWT_ISSUER 가 없으면 JWT 직접 인증은 꺼진다

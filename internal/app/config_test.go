@@ -51,6 +51,32 @@ func TestLoadConfig_RejectsUnknownLoginMethod(t *testing.T) {
 	}
 }
 
+// 공개 주소를 안 정하면 듣는 주소에서 만든다. 모든 주소로 듣는 표기는 브라우저가 열 수 없어 localhost 로 바꾼다
+func TestLoadConfig_DefaultPublicURL(t *testing.T) {
+	for _, c := range []struct{ listen, public, want string }{
+		{"", "", "http://localhost:4000"},
+		{":8080", "", "http://localhost:8080"},
+		{"0.0.0.0:8080", "", "http://localhost:8080"},
+		{"[::]:8080", "", "http://localhost:8080"},
+		{":8080", "https://gw.test", "https://gw.test"},
+	} {
+		cfg, err := LoadConfig(envWith(map[string]string{"GATEWAY_LISTEN": c.listen, "GATEWAY_PUBLIC_URL": c.public}))
+		if err != nil || cfg.SSO.PublicURL != c.want {
+			t.Errorf("listen=%q public=%q → %q, %v (기대 %q)", c.listen, c.public, cfg.SSO.PublicURL, err, c.want)
+		}
+	}
+}
+
+// 켜고 끄는 값은 공백·대소문자를 가리지 않고 true 만 켠 것으로 본다
+func TestLoadConfig_Switches(t *testing.T) {
+	for value, want := range map[string]bool{"": false, "true": true, " TRUE ": true, "false": false, "1": false, "yes": false} {
+		cfg, err := LoadConfig(envWith(map[string]string{"GATEWAY_ALLOWED_IPS_DISABLE": value, "GATEWAY_SSO_KEEP_IDP_TOKEN": value}))
+		if err != nil || cfg.AllowedIPsDisabled != want || cfg.KeepIDPToken != want {
+			t.Errorf("%q → %v %v, %v (기대 %v)", value, cfg.AllowedIPsDisabled, cfg.KeepIDPToken, err, want)
+		}
+	}
+}
+
 // 카운터 저장소는 운영 설정으로 고른다(설계 7장). 기본은 메모리(인스턴스 1개)이고, Redis 면 주소가 있어야 한다
 func TestLoadConfig_CounterStore(t *testing.T) {
 	cfg, err := LoadConfig(envWith(nil))
