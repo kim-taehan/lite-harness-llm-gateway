@@ -30,7 +30,7 @@ func metricsRow(m limits.Metrics) row {
 }
 
 // dailyActivity 는 litellm /user/daily/activity 다. 비관리자는 자기 것만 본다
-func (h *Handlers) dailyActivity(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) dailyActivity(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	startRaw, endRaw := q.Get("start_date"), q.Get("end_date")
 	if startRaw == "" || endRaw == "" {
@@ -91,7 +91,7 @@ func (h *Handlers) dailyActivity(w http.ResponseWriter, r *http.Request) {
 }
 
 // spendLogs 는 litellm /spend/logs 다. internal_user 계열은 자기 것으로 고정한다. summarize=true(날짜별 요약)는 아직 없다
-func (h *Handlers) spendLogs(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) spendLogs(w http.ResponseWriter, r *http.Request) {
 	p := principal(r.Context())
 	f := limits.LogQuery{UserID: queryString(r, "user_id"), RequestID: queryString(r, "request_id"), Desc: true, Limit: limits.LogLimit}
 	if !p.CanViewAll() {
@@ -142,6 +142,6 @@ func (h *Handlers) spendLogs(w http.ResponseWriter, r *http.Request) {
 }
 
 // 아직 없는 기능의 목록. 화면이 깨지지 않게 빈 목록으로 답한다(설계 9장: 빈 응답)
-func (h *Handlers) emptyMCPServers(w http.ResponseWriter, _ *http.Request) {
+func (h *reportHandlers) emptyMCPServers(w http.ResponseWriter, _ *http.Request) {
 	core.WriteJSON(w, http.StatusOK, []any{})
 }

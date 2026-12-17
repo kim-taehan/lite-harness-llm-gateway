@@ -50,7 +50,7 @@ func sumInto(sums map[string]*todaySum, id *string, r limits.TodayRow) {
 // todayDays 는 고를 수 있는 기간(일)이다. 그 밖의 값은 오늘(1)로 본다
 var todayDays = []int{1, 7, 30}
 
-func (h *Handlers) today(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) today(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	p := principal(ctx)
 	now := h.now().UTC()
@@ -170,7 +170,7 @@ func (t todayTotals) modelRows() []row {
 }
 
 // tpdLimits 는 대상별 하루 토큰 한도다. 없으면 맵에 없다
-func (h *Handlers) tpdLimits(r *http.Request, scope limits.Scope, ids []string) (map[string]int64, error) {
+func (h *reportHandlers) tpdLimits(r *http.Request, scope limits.Scope, ids []string) (map[string]int64, error) {
 	policies, err := h.limits.Find(r.Context(), scope, ids)
 	if err != nil {
 		return nil, err
@@ -192,7 +192,7 @@ func limitOrNil(limits map[string]int64, id string) any {
 }
 
 // todayUsers 는 오늘 요청이 있었던 사람이다. 요청이 없는 사람은 화면이 사용자 목록과 합쳐 0 으로 보인다
-func (h *Handlers) todayUsers(r *http.Request, sums map[string]*todaySum) ([]row, error) {
+func (h *reportHandlers) todayUsers(r *http.Request, sums map[string]*todaySum) ([]row, error) {
 	ids := slices.Sorted(maps.Keys(sums))
 	found, err := h.users.FindAll(r.Context(), ids)
 	if err != nil {
@@ -214,7 +214,7 @@ func (h *Handlers) todayUsers(r *http.Request, sums map[string]*todaySum) ([]row
 }
 
 // todayTeams 는 볼 수 있는 팀 전부다(요청이 없어도 한도 미터가 보이게). 관리자는 모든 팀, 그 밖은 소속 팀이다
-func (h *Handlers) todayTeams(r *http.Request, sums map[string]*todaySum, scope *limits.LogScope) ([]row, error) {
+func (h *reportHandlers) todayTeams(r *http.Request, sums map[string]*todaySum, scope *limits.LogScope) ([]row, error) {
 	var visible []string
 	if scope != nil {
 		visible = scope.TeamIDs
@@ -243,7 +243,7 @@ func (h *Handlers) todayTeams(r *http.Request, sums map[string]*todaySum, scope 
 }
 
 // todayKeys 는 오늘 쓰인 키다. 로그인 세션 키는 DB 에 없어 별명 없이(key_exists=false) 나온다
-func (h *Handlers) todayKeys(r *http.Request, sums map[string]*todaySum) ([]row, error) {
+func (h *reportHandlers) todayKeys(r *http.Request, sums map[string]*todaySum) ([]row, error) {
 	tokens := slices.Sorted(maps.Keys(sums))
 	meta, err := h.keyMetadata(r.Context(), tokens)
 	if err != nil {

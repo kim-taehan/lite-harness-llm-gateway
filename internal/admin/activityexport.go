@@ -22,7 +22,7 @@ var exportColumns = []string{"date", "entity_id", "entity_alias", "api_key", "ke
 
 var exportTypes = []string{"daily", "daily_with_keys", "daily_with_models", "daily_with_users"}
 
-func (h *Handlers) activityExport(entity string) http.HandlerFunc {
+func (h *reportHandlers) activityExport(entity string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start, end, ok := activityRange(w, r, true)
 		if !ok {

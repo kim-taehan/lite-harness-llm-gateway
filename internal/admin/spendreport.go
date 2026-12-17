@@ -100,7 +100,7 @@ func billingMonth(month string, now time.Time) (time.Time, time.Time, bool) {
 	return start, start.AddDate(0, 1, 0), true
 }
 
-func (h *Handlers) monthlySpend(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) monthlySpend(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if !principal(ctx).CanViewAll() {
 		detailError(http.StatusForbidden, "Only proxy admins can view the spend report.").Write(w)
@@ -147,7 +147,7 @@ type spendLabelSet struct {
 	err    error
 }
 
-func (h *Handlers) spendLabels(r *http.Request, tree *spendNode) spendLabelSet {
+func (h *reportHandlers) spendLabels(r *http.Request, tree *spendNode) spendLabelSet {
 	var teamIDs, userIDs []string
 	for teamID, team := range tree.children {
 		if teamID != "" {

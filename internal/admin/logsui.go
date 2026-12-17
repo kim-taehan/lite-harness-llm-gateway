@@ -29,7 +29,7 @@ func badRequest(message, param string) core.ProxyError {
 
 // logScope 는 비관리자가 볼 수 있는 로그다: 자기 요청 또는 팀 admin 이거나 /spend/logs 권한이 있는 팀의 요청(N 6.4).
 // 사용자가 없는 키(서비스 계정)는 litellm 에서는 전부 보지만 우리는 아무것도 보지 않는다(설계 9장)
-func (h *Handlers) logScope(ctx context.Context, p auth.Principal) (*limits.LogScope, error) {
+func (h *reportHandlers) logScope(ctx context.Context, p auth.Principal) (*limits.LogScope, error) {
 	if p.CanViewAll() {
 		return nil, nil
 	}
@@ -47,7 +47,7 @@ func (h *Handlers) logScope(ctx context.Context, p auth.Principal) (*limits.LogS
 }
 
 // spendLogsUI 는 GET /spend/logs/ui 다. 표는 늘 group_by_session=true 로 부른다. 그러면 세션마다 가장 최근 요청 하나를 낸다(세션 id 가 없는 요청은 혼자 한 세션)
-func (h *Handlers) spendLogsUI(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) spendLogsUI(w http.ResponseWriter, r *http.Request) {
 	ctx, q, p := r.Context(), r.URL.Query(), principal(r.Context())
 	lq, sortBy, ok := logQueryFromRequest(w, r)
 	if !ok {
@@ -149,7 +149,7 @@ func logQueryFromRequest(w http.ResponseWriter, r *http.Request) (limits.LogQuer
 }
 
 // scopeLogQuery 는 비관리자가 볼 수 있는 범위로 좁힌다. 팀을 지정했으면 그 팀의 로그 열람 권한을 보고, 아니면 logScope 로 좁힌다
-func (h *Handlers) scopeLogQuery(ctx context.Context, p auth.Principal, lq *limits.LogQuery) (core.ProxyError, bool, error) {
+func (h *reportHandlers) scopeLogQuery(ctx context.Context, p auth.Principal, lq *limits.LogQuery) (core.ProxyError, bool, error) {
 	if lq.TeamID == nil || p.CanViewAll() {
 		scope, err := h.logScope(ctx, p)
 		lq.Scope = scope
@@ -183,7 +183,7 @@ func logWindow(w http.ResponseWriter, q url.Values) (time.Time, time.Time, bool)
 }
 
 // applyLogFilters 는 다른 모듈 값이 필요한 필터를 바꿔 넣는다. 맞는 행이 있을 수 없으면 impossible 이다
-func (h *Handlers) applyLogFilters(ctx context.Context, q url.Values, lq *limits.LogQuery) (bool, error) {
+func (h *reportHandlers) applyLogFilters(ctx context.Context, q url.Values, lq *limits.LogQuery) (bool, error) {
 	for _, k := range []string{"end_user", "used_client_oauth_token", "error_message"} {
 		if q.Get(k) != "" {
 			return true, nil
@@ -245,7 +245,7 @@ func (h *Handlers) applyLogFilters(ctx context.Context, q url.Values, lq *limits
 }
 
 // logRows 는 litellm SpendLogs 행 모양이다(N 10.2). withList 면 목록 전용 칸(litellm_call_id·세션 집계)을 더한다
-func (h *Handlers) logRows(ctx context.Context, logs []limits.LogRow, withList bool) ([]row, error) {
+func (h *reportHandlers) logRows(ctx context.Context, logs []limits.LogRow, withList bool) ([]row, error) {
 	all, err := h.deployments.All(ctx)
 	if err != nil {
 		return nil, err
@@ -343,7 +343,7 @@ func logRow(l limits.LogRow, deployments map[string]inference.Deployment, keys m
 
 // spendLogDetail 은 GET /spend/logs/ui/{request_id} 다. 본문 저장을 켠 뒤의 요청이면 저장한 본문을, 아니면
 // litellm 이 프롬프트를 저장하지 않을 때와 같은 빈 칸을 준다. 볼 수 있는 범위는 로그 목록과 같다(관리자는 전부, 사용자는 자기 것)
-func (h *Handlers) spendLogDetail(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) spendLogDetail(w http.ResponseWriter, r *http.Request) {
 	ctx, p, id := r.Context(), principal(r.Context()), r.PathValue("request_id")
 	scope, err := h.logScope(ctx, p)
 	if err != nil {
@@ -376,7 +376,7 @@ func (h *Handlers) spendLogDetail(w http.ResponseWriter, r *http.Request) {
 
 // sessionLogs 는 GET /spend/logs/session/ui 다: 세션 id 가 정확히 같은 요청들을 litellm 처럼 최근 것부터 준다(N 8장).
 // 볼 수 있는 범위는 로그 목록과 같다(관리자는 전부, 그 밖은 자기 것과 열람할 수 있는 팀 것)
-func (h *Handlers) sessionLogs(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) sessionLogs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var errs validationError
 	page := queryInt(r, "page", 1, 1, 0, &errs)
@@ -411,7 +411,7 @@ func (h *Handlers) sessionLogs(w http.ResponseWriter, r *http.Request) {
 var spendLogFacetParams = []string{"filter[startTime][gte]", "filter[startTime][lte]", "q", "page", "page_size"}
 
 // spendLogFacet 은 로그 화면의 사용자·최종 사용자 필터 목록이다(N 9장). 대시보드는 links.next 의 page 로 다음 쪽을 연다
-func (h *Handlers) spendLogFacet(endUsers bool) http.HandlerFunc {
+func (h *reportHandlers) spendLogFacet(endUsers bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		for k := range q {

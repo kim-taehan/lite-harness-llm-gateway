@@ -19,7 +19,7 @@ const (
 
 type insightKey struct{ group, model, provider string }
 
-func (h *Handlers) modelInsights(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) modelInsights(w http.ResponseWriter, r *http.Request) {
 	if !principal(r.Context()).CanViewAll() {
 		detailError(403, "Only proxy admins can view deployment-wide model insights").Write(w)
 		return

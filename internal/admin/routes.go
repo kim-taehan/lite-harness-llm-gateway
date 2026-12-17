@@ -15,18 +15,27 @@ import (
 // Handlers 는 관리 API 핸들러다
 type Handlers struct {
 	base
-	teamAccess  // teams·users 와 팀 권한 판정
-	db          *core.DB
+	teamAccess // teams·users 와 팀 권한 판정
+	db         *core.DB
+	keys       *auth.Keys
+	limits     *limits.Policies
+	projects   *auth.Projects // 키의 프로젝트가 팀과 맞는지 본다
+	settings   *core.Settings
+	audit      *auditLog
+	denials    *deniedThrottle // 핸들러 안에서 거절한 요청을 같은 간격에 한 번만 남긴다
+	platform   *platformHandlers
+	directory  *directoryHandlers
+	reports    *reportHandlers
+}
+
+// reportHandlers 는 사용량·요청 기록·비용 화면이다. 읽기만 하고, 팀 단위로 볼 수 있는지는 teamAccess 로 판정한다
+type reportHandlers struct {
+	base
+	teamAccess
+	usage       *limits.UsageQuery
 	keys        *auth.Keys
 	limits      *limits.Policies
-	projects    *auth.Projects // 키의 프로젝트가 팀과 맞는지 본다
 	deployments *inference.Deployments
-	usage       *limits.UsageQuery
-	settings    *core.Settings
-	audit       *auditLog
-	denials     *deniedThrottle // 핸들러 안에서 거절한 요청을 같은 간격에 한 번만 남긴다
-	platform    *platformHandlers
-	directory   *directoryHandlers
 }
 
 // directoryHandlers 는 조직·프로젝트·고객·태그 화면이다. 팀·사용자는 읽기만 한다
@@ -90,13 +99,15 @@ type Deps struct {
 
 func NewHandlers(d Deps) *Handlers {
 	b := base{now: d.Now, logger: d.Logger}
-	return &Handlers{base: b, teamAccess: teamAccess{teams: d.Teams, users: d.Users},
-		db: d.DB, keys: d.Keys, limits: d.Policies, projects: d.Projects, deployments: d.Deployments, usage: d.Usage,
+	access := teamAccess{teams: d.Teams, users: d.Users}
+	return &Handlers{base: b, teamAccess: access,
+		db: d.DB, keys: d.Keys, limits: d.Policies, projects: d.Projects,
 		settings: d.Settings, audit: &auditLog{db: d.DB, now: d.Now, chainKey: d.AuditChainKey}, denials: newDeniedThrottle(d.Now),
 		platform: &platformHandlers{base: b, db: d.DB, deployments: d.Deployments, guardrails: d.Guardrails, settings: d.Settings,
 			ipAllow: d.IPAllow, bodyLog: d.BodyLogging, router: d.Router, limits: d.Policies},
 		directory: &directoryHandlers{base: b, db: d.DB, teams: d.Teams, users: d.Users, limits: d.Policies,
-			customers: limits.NewCustomers(d.DB), tags: limits.NewTags(d.DB), projects: d.Projects, organizations: d.Organizations}}
+			customers: limits.NewCustomers(d.DB), tags: limits.NewTags(d.DB), projects: d.Projects, organizations: d.Organizations},
+		reports: &reportHandlers{base: b, teamAccess: access, usage: d.Usage, keys: d.Keys, limits: d.Policies, deployments: d.Deployments}}
 }
 
 // 라우트 단계 권한은 litellm 표(docs/litellm-inventory/J_key_contract.md 6.2)를 따른다.
@@ -176,31 +187,31 @@ func (h *Handlers) Routes() []core.Route {
 		route(http.MethodGet, "/public/v1/model_hub", core.Public(), h.platform.publicModelHub),
 		route(http.MethodGet, "/public/v1/model_hub/{facet}", core.Public(), h.platform.publicModelHubFacet),
 		// 사용량(K 9장). /spend/logs 는 litellm spend_tracking_routes(internal_user·viewer), 일별 사용량은 self_managed
-		route(http.MethodGet, "/user/daily/activity", handlerDecide, h.dailyActivity),
-		route(http.MethodGet, "/spend/logs", spendTracking, h.spendLogs),
+		route(http.MethodGet, "/user/daily/activity", handlerDecide, h.reports.dailyActivity),
+		route(http.MethodGet, "/spend/logs", spendTracking, h.reports.spendLogs),
 		// 대시보드 사용량·로그 화면(N 문서). 범위(자기 것·팀)는 핸들러가 정한다
-		route(http.MethodGet, "/user/daily/activity/aggregated", handlerDecide, h.activity(entityUser, "aggregated")),
+		route(http.MethodGet, "/user/daily/activity/aggregated", handlerDecide, h.reports.activity(entityUser, "aggregated")),
 		// 관리 화면 전용(litellm 에 없다). 볼 수 있는 범위는 핸들러가 역할로 정한다
-		route(http.MethodGet, "/gateway/today", handlerDecide, h.today),
-		route(http.MethodGet, "/gateway/spend/monthly", handlerDecide, h.monthlySpend),
+		route(http.MethodGet, "/gateway/today", handlerDecide, h.reports.today),
+		route(http.MethodGet, "/gateway/spend/monthly", handlerDecide, h.reports.monthlySpend),
 		route(http.MethodPost, "/gateway/user/merge_sso", adminOnly, h.audited("updated", auditUserTable, mergeSSOTargets, h.mergeSSOUser)),
-		route(http.MethodGet, "/user/daily/activity/aggregated/keys", handlerDecide, h.activity(entityUser, "keys")),
-		route(http.MethodGet, "/user/daily/activity/aggregated/search", handlerDecide, h.activity(entityUser, "search")),
-		route(http.MethodGet, "/user/daily/activity/aggregated/model_top_keys", handlerDecide, h.activity(entityUser, "model_top_keys")),
-		route(http.MethodGet, "/user/daily/activity/aggregated/users", handlerDecide, h.activity(entityUser, "users")),
-		route(http.MethodGet, "/user/daily/activity/export", handlerDecide, h.activityExport(entityUser)),
-		route(http.MethodGet, "/team/daily/activity/aggregated", handlerDecide, h.activity(entityTeam, "aggregated")),
-		route(http.MethodGet, "/team/daily/activity/aggregated/keys", handlerDecide, h.activity(entityTeam, "keys")),
-		route(http.MethodGet, "/team/daily/activity/aggregated/search", handlerDecide, h.activity(entityTeam, "search")),
-		route(http.MethodGet, "/team/daily/activity/aggregated/model_top_keys", handlerDecide, h.activity(entityTeam, "model_top_keys")),
-		route(http.MethodGet, "/team/daily/activity/export", handlerDecide, h.activityExport(entityTeam)),
-		route(http.MethodGet, "/team/spend/by_user", handlerDecide, h.teamSpendByUser),
-		route(http.MethodGet, "/model-insights", handlerDecide, h.modelInsights),
-		route(http.MethodGet, "/spend/logs/ui", spendTracking, h.spendLogsUI),
-		route(http.MethodGet, "/spend/logs/ui/{request_id}", spendTracking, h.spendLogDetail),
-		route(http.MethodGet, "/spend/logs/session/ui", spendTracking, h.sessionLogs),
-		route(http.MethodGet, "/management/v1/spend_logs/users", spendTracking, h.spendLogFacet(false)),
-		route(http.MethodGet, "/management/v1/spend_logs/end_users", spendTracking, h.spendLogFacet(true)),
+		route(http.MethodGet, "/user/daily/activity/aggregated/keys", handlerDecide, h.reports.activity(entityUser, "keys")),
+		route(http.MethodGet, "/user/daily/activity/aggregated/search", handlerDecide, h.reports.activity(entityUser, "search")),
+		route(http.MethodGet, "/user/daily/activity/aggregated/model_top_keys", handlerDecide, h.reports.activity(entityUser, "model_top_keys")),
+		route(http.MethodGet, "/user/daily/activity/aggregated/users", handlerDecide, h.reports.activity(entityUser, "users")),
+		route(http.MethodGet, "/user/daily/activity/export", handlerDecide, h.reports.activityExport(entityUser)),
+		route(http.MethodGet, "/team/daily/activity/aggregated", handlerDecide, h.reports.activity(entityTeam, "aggregated")),
+		route(http.MethodGet, "/team/daily/activity/aggregated/keys", handlerDecide, h.reports.activity(entityTeam, "keys")),
+		route(http.MethodGet, "/team/daily/activity/aggregated/search", handlerDecide, h.reports.activity(entityTeam, "search")),
+		route(http.MethodGet, "/team/daily/activity/aggregated/model_top_keys", handlerDecide, h.reports.activity(entityTeam, "model_top_keys")),
+		route(http.MethodGet, "/team/daily/activity/export", handlerDecide, h.reports.activityExport(entityTeam)),
+		route(http.MethodGet, "/team/spend/by_user", handlerDecide, h.reports.teamSpendByUser),
+		route(http.MethodGet, "/model-insights", handlerDecide, h.reports.modelInsights),
+		route(http.MethodGet, "/spend/logs/ui", spendTracking, h.reports.spendLogsUI),
+		route(http.MethodGet, "/spend/logs/ui/{request_id}", spendTracking, h.reports.spendLogDetail),
+		route(http.MethodGet, "/spend/logs/session/ui", spendTracking, h.reports.sessionLogs),
+		route(http.MethodGet, "/management/v1/spend_logs/users", spendTracking, h.reports.spendLogFacet(false)),
+		route(http.MethodGet, "/management/v1/spend_logs/end_users", spendTracking, h.reports.spendLogFacet(true)),
 		// litellm 처럼 /guardrails/list 는 internal_user_viewer 에게 401 이다(K 9.1). 규칙은 읽기 전용 관리자부터 보인다(핸들러)
 		route(http.MethodGet, "/guardrails/list", core.Roles(core.RoleInternalUser), h.platform.listGuardrails),
 		route(http.MethodGet, "/v2/guardrails/list", handlerDecide, h.platform.listGuardrails),
@@ -211,7 +222,7 @@ func (h *Handlers) Routes() []core.Route {
 		route(http.MethodPut, "/guardrails/{guardrail_id}", adminOnly, h.audited("updated", auditGuardrailTable, pathID("guardrail_id"), h.platform.replaceGuardrail)),
 		route(http.MethodPatch, "/guardrails/{guardrail_id}", adminOnly, h.audited("updated", auditGuardrailTable, pathID("guardrail_id"), h.platform.patchGuardrail)),
 		route(http.MethodDelete, "/guardrails/{guardrail_id}", adminOnly, h.audited("deleted", auditGuardrailTable, pathID("guardrail_id"), h.platform.deleteGuardrail)),
-		route(http.MethodGet, "/v1/mcp/server", handlerDecide, h.emptyMCPServers),
+		route(http.MethodGet, "/v1/mcp/server", handlerDecide, h.reports.emptyMCPServers),
 		// 대시보드 설정. 화면 설정·테마·로고는 로그인 전에도 부른다(litellm 도 공개). 나머지는 litellm 처럼 관리자만(viewer 는 GET 만)
 		route(http.MethodGet, "/get/ui_settings", core.Public(), h.platform.getSettings(uiSettingsForm)),
 		route(http.MethodPatch, "/update/ui_settings", adminOnly, h.audited("updated", auditConfigTable, fixedID(uiSettingsForm.name), h.platform.updateSettings(uiSettingsForm))),

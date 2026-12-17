@@ -69,7 +69,7 @@ func (h *Handlers) beforeReader(table string) beforeValue {
 			return firstRow(h.userRows(ctx, []auth.User{u}))
 		})
 	case auditModelTable:
-		return beforeOf(h.deployments.Find, inference.ErrDeploymentNotFound, func(_ context.Context, d inference.Deployment) (any, error) {
+		return beforeOf(h.platform.deployments.Find, inference.ErrDeploymentNotFound, func(_ context.Context, d inference.Deployment) (any, error) {
 			return deploymentRow(d), nil
 		})
 	case auditGuardrailTable:

@@ -64,7 +64,7 @@ func splitIDs(v string) []string {
 }
 
 // activityScope 는 엔티티와 역할에 따른 조회 범위다(N 3.2). team 이면 팀 이름표도 함께 돌려준다
-func (h *Handlers) activityScope(w http.ResponseWriter, r *http.Request, entity string, f *limits.ActivityFilter) (map[string]*string, bool) {
+func (h *reportHandlers) activityScope(w http.ResponseWriter, r *http.Request, entity string, f *limits.ActivityFilter) (map[string]*string, bool) {
 	ctx, q, p := r.Context(), r.URL.Query(), principal(r.Context())
 	if key := q.Get("api_key"); key != "" { // litellm 은 해시로 바꾸지 않고 그대로 맞춘다
 		f.KeyTokens = []string{key}
@@ -108,7 +108,7 @@ func userActivityScope(w http.ResponseWriter, p auth.Principal, userID *string, 
 
 // memberTeamScope 는 관리자가 아닌 사용자의 팀 범위다. 고르지 않았으면 자기 팀 전부이고, 소속이 아닌 팀이 있으면 404 를 쓴다.
 // 팀 전체를 볼 권한이 없는 팀이 하나라도 있으면 자기 키 사용량만 본다(litellm 과 같다)
-func (h *Handlers) memberTeamScope(w http.ResponseWriter, r *http.Request, f *limits.ActivityFilter, teamIDs []string) ([]string, bool) {
+func (h *reportHandlers) memberTeamScope(w http.ResponseWriter, r *http.Request, f *limits.ActivityFilter, teamIDs []string) ([]string, bool) {
 	ctx, p := r.Context(), principal(r.Context())
 	memberships, err := h.teams.MembershipsOf(ctx, p.UserID)
 	if err != nil {
@@ -153,12 +153,12 @@ func intersectKeys(requested, allowed []string) []string {
 	return slices.DeleteFunc(requested, func(k string) bool { return !slices.Contains(allowed, k) })
 }
 
-func (h *Handlers) ownKeyTokens(ctx context.Context, userID string) ([]string, error) {
+func (h *reportHandlers) ownKeyTokens(ctx context.Context, userID string) ([]string, error) {
 	return h.keys.Tokens(ctx, auth.KeyQuery{UserID: &userID, Now: h.now()})
 }
 
 // teamAliases 는 팀 id → 별명이다. ids 가 nil 이면 모든 팀이다(litellm team_alias_metadata)
-func (h *Handlers) teamAliases(ctx context.Context, ids []string) (map[string]*string, error) {
+func (h *reportHandlers) teamAliases(ctx context.Context, ids []string) (map[string]*string, error) {
 	var teams []auth.Team
 	var err error
 	if ids == nil {
@@ -179,7 +179,7 @@ type activityContext struct {
 	keys        map[string]row // 키 해시 → KeyMetadata
 }
 
-func (h *Handlers) activityContext(ctx context.Context, rows []limits.ActivityRow) (activityContext, error) {
+func (h *reportHandlers) activityContext(ctx context.Context, rows []limits.ActivityRow) (activityContext, error) {
 	all, err := h.deployments.All(ctx)
 	if err != nil {
 		return activityContext{}, err
@@ -199,7 +199,7 @@ func (h *Handlers) activityContext(ctx context.Context, rows []limits.ActivityRo
 }
 
 // keyMetadata 는 litellm KeyMetadata 다(N 3.4): 활성 키, 없으면 지운 키, 그다음 소유자 이메일
-func (h *Handlers) keyMetadata(ctx context.Context, tokens []string) (map[string]row, error) {
+func (h *reportHandlers) keyMetadata(ctx context.Context, tokens []string) (map[string]row, error) {
 	active, err := h.keys.FindAll(ctx, tokens)
 	if err != nil {
 		return nil, err
@@ -457,7 +457,7 @@ func byKey(rows []limits.ActivityRow, keep func(limits.ActivityRow) bool) ([]str
 func keepAll(limits.ActivityRow) bool { return true }
 
 // activity 는 엔티티·하위 경로 하나의 핸들러다
-func (h *Handlers) activity(entity, view string) http.HandlerFunc {
+func (h *reportHandlers) activity(entity, view string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start, end, ok := activityRange(w, r, !(entity == entityUser && view == "aggregated"))
 		if !ok {
@@ -567,7 +567,7 @@ func searchKeys(rows []limits.ActivityRow, c activityContext, emails map[string]
 }
 
 // writeUserActivity 는 /user/daily/activity/aggregated/users 다. spend 내림차순, user_id 오름차순, 사용자 없는 행은 끝
-func (h *Handlers) writeUserActivity(w http.ResponseWriter, r *http.Request, rows []limits.ActivityRow, offset, limit int) {
+func (h *reportHandlers) writeUserActivity(w http.ResponseWriter, r *http.Request, rows []limits.ActivityRow, offset, limit int) {
 	sums := map[string]*limits.Metrics{}
 	for _, a := range rows {
 		id := ""
@@ -609,7 +609,7 @@ func (h *Handlers) writeUserActivity(w http.ResponseWriter, r *http.Request, row
 }
 
 // teamSpendByUser 는 팀 화면의 "팀 안 사용자별 사용액"이다(N 5장). 팀 전체를 볼 권한이 없으면 자기 줄만
-func (h *Handlers) teamSpendByUser(w http.ResponseWriter, r *http.Request) {
+func (h *reportHandlers) teamSpendByUser(w http.ResponseWriter, r *http.Request) {
 	start, end, ok := activityRange(w, r, true)
 	if !ok {
 		return
