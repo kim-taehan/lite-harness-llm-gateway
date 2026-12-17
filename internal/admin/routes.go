@@ -14,11 +14,11 @@ import (
 
 // Handlers 는 관리 API 핸들러다
 type Handlers struct {
-	db     *core.DB
-	teams  *auth.Teams
-	users  *auth.Users
-	keys   *auth.Keys
-	limits *limits.Policies
+	base
+	teamAccess // teams·users 와 팀 권한 판정
+	db         *core.DB
+	keys       *auth.Keys
+	limits     *limits.Policies
 	// customers 는 고객(end user) 저장소다. limits 모듈의 것이라 Deps 로 받지 않고 같은 DB 로 만든다
 	customers *limits.Customers
 	tags      *limits.Tags
@@ -35,8 +35,12 @@ type Handlers struct {
 	router      *inference.RouterConfig
 	audit       *auditLog
 	denials     *deniedThrottle // 핸들러 안에서 거절한 요청을 같은 간격에 한 번만 남긴다
-	now         func() time.Time
-	logger      *slog.Logger
+}
+
+// base 는 핸들러 묶음마다 함께 품는 시계·로거다
+type base struct {
+	now    func() time.Time
+	logger *slog.Logger
 }
 
 // Deps 는 관리 API 가 쓰는 다른 모듈들이다. 인자가 많아 이름을 붙여 넘긴다
@@ -64,8 +68,9 @@ type Deps struct {
 }
 
 func NewHandlers(d Deps) *Handlers {
-	return &Handlers{db: d.DB, teams: d.Teams, users: d.Users, keys: d.Keys, limits: d.Policies, customers: limits.NewCustomers(d.DB), tags: limits.NewTags(d.DB), projects: d.Projects, organizations: d.Organizations, deployments: d.Deployments, guardrails: d.Guardrails, usage: d.Usage,
-		settings: d.Settings, ipAllow: d.IPAllow, bodyLog: d.BodyLogging, router: d.Router, audit: &auditLog{db: d.DB, now: d.Now, chainKey: d.AuditChainKey}, denials: newDeniedThrottle(d.Now), now: d.Now, logger: d.Logger}
+	return &Handlers{base: base{now: d.Now, logger: d.Logger}, teamAccess: teamAccess{teams: d.Teams, users: d.Users},
+		db: d.DB, keys: d.Keys, limits: d.Policies, customers: limits.NewCustomers(d.DB), tags: limits.NewTags(d.DB), projects: d.Projects, organizations: d.Organizations, deployments: d.Deployments, guardrails: d.Guardrails, usage: d.Usage,
+		settings: d.Settings, ipAllow: d.IPAllow, bodyLog: d.BodyLogging, router: d.Router, audit: &auditLog{db: d.DB, now: d.Now, chainKey: d.AuditChainKey}, denials: newDeniedThrottle(d.Now)}
 }
 
 // 라우트 단계 권한은 litellm 표(docs/litellm-inventory/J_key_contract.md 6.2)를 따른다.
@@ -236,7 +241,7 @@ func (h *Handlers) Routes() []core.Route {
 }
 
 // internalError 는 예상 밖의 오류다. 원인은 로그에만 남기고 응답에는 내부 내용을 싣지 않는다
-func (h *Handlers) internalError(w http.ResponseWriter, r *http.Request, err error) {
-	h.logger.Error("관리 API 처리 실패", "method", r.Method, "path", r.URL.Path, "err", err)
+func (b base) internalError(w http.ResponseWriter, r *http.Request, err error) {
+	b.logger.Error("관리 API 처리 실패", "method", r.Method, "path", r.URL.Path, "err", err)
 	proxyError(http.StatusInternalServerError, "Internal Server Error").Write(w)
 }

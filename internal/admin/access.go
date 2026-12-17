@@ -27,8 +27,14 @@ func mayCall(m auth.Membership, route string) bool {
 	return m.Role == auth.TeamRoleAdmin || slices.Contains(memberKeyRoutes(m.MemberPermissions), route)
 }
 
+// teamAccess 는 팀 소속으로 하는 핸들러 단계 권한 판정이다. 계정 핸들러와 사용량 핸들러가 함께 품는다
+type teamAccess struct {
+	teams *auth.Teams
+	users *auth.Users
+}
+
 // membership 은 사용자의 그 팀 소속이다. 팀원이 아니면 ok=false
-func (h *Handlers) membership(ctx context.Context, teamID, userID string) (auth.Membership, bool, error) {
+func (h *teamAccess) membership(ctx context.Context, teamID, userID string) (auth.Membership, bool, error) {
 	if userID == "" {
 		return auth.Membership{}, false, nil
 	}
@@ -36,13 +42,13 @@ func (h *Handlers) membership(ctx context.Context, teamID, userID string) (auth.
 }
 
 // teamRole 은 사용자의 그 팀 역할이다. 팀원이 아니면 ok=false
-func (h *Handlers) teamRole(ctx context.Context, teamID, userID string) (auth.TeamRole, bool, error) {
+func (h *teamAccess) teamRole(ctx context.Context, teamID, userID string) (auth.TeamRole, bool, error) {
 	m, member, err := h.membership(ctx, teamID, userID)
 	return m.Role, member, err
 }
 
 // isTeamAdmin 은 litellm TEAM_OR_ORG_ADMIN 의 팀 부분이다(조직은 없다): proxy_admin 이거나 그 팀의 admin 멤버
-func (h *Handlers) isTeamAdmin(ctx context.Context, p auth.Principal, teamID string) (bool, error) {
+func (h *teamAccess) isTeamAdmin(ctx context.Context, p auth.Principal, teamID string) (bool, error) {
 	if p.IsAdmin() {
 		return true, nil
 	}
@@ -51,7 +57,7 @@ func (h *Handlers) isTeamAdmin(ctx context.Context, p auth.Principal, teamID str
 }
 
 // teamMemberMay 는 proxy_admin 이거나 그 팀에서 route 를 부를 수 있는 멤버인지다
-func (h *Handlers) teamMemberMay(ctx context.Context, p auth.Principal, teamID, route string) (bool, error) {
+func (h *teamAccess) teamMemberMay(ctx context.Context, p auth.Principal, teamID, route string) (bool, error) {
 	if p.IsAdmin() {
 		return true, nil
 	}
@@ -60,7 +66,7 @@ func (h *Handlers) teamMemberMay(ctx context.Context, p auth.Principal, teamID, 
 }
 
 // teamsOf 는 사용자가 속한 팀과 admin 인 팀이다
-func (h *Handlers) teamsOf(ctx context.Context, userID string) (member, admin []string, err error) {
+func (h *teamAccess) teamsOf(ctx context.Context, userID string) (member, admin []string, err error) {
 	if userID == "" {
 		return nil, nil, nil
 	}
@@ -78,7 +84,7 @@ func (h *Handlers) teamsOf(ctx context.Context, userID string) (member, admin []
 }
 
 // sharesAdminTeam 은 caller 가 admin 인 팀에 target 이 속해 있는지다(litellm /v2/user/info 의 팀 admin 허용, 팀원 초대)
-func (h *Handlers) sharesAdminTeam(ctx context.Context, caller, target string) (bool, error) {
+func (h *teamAccess) sharesAdminTeam(ctx context.Context, caller, target string) (bool, error) {
 	_, adminTeams, err := h.teamsOf(ctx, caller)
 	if err != nil || len(adminTeams) == 0 {
 		return false, err
