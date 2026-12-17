@@ -35,12 +35,6 @@ func newLoginAttempts(now func() time.Time) *loginAttempts {
 func pairKey(login, ip string) string { return sha256Hex(strings.ToLower(login) + "|" + ip) }
 func ipKey(ip string) string          { return sha256Hex("ip|" + ip) }
 
-func (a *loginAttempts) blocked(login, ip string) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.over(login, ip)
-}
-
 // over 는 창 안의 실패가 한도에 닿았는지다. 잠금을 잡은 채로 부른다
 func (a *loginAttempts) over(login, ip string) bool {
 	return len(a.recent(pairKey(login, ip))) >= maxFailedLogins || len(a.recent(ipKey(ip))) >= maxFailedLoginsPerIP

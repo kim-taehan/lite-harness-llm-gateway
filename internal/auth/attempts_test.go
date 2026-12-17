@@ -8,6 +8,13 @@ import (
 	"time"
 )
 
+// blocked 는 실패를 기록하지 않고 막혔는지만 본다
+func (a *loginAttempts) blocked(login, ip string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.over(login, ip)
+}
+
 // 비밀번호 확인(해시 계산)이 느린 동안 동시에 들어온 요청도 제한을 넘지 못해야 한다
 func TestPasswordGate_ConcurrentAttemptsCannotExceedTheLimit(t *testing.T) {
 	gate := passwordGate{attempts: newLoginAttempts(time.Now)}

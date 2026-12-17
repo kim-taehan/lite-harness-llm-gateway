@@ -346,3 +346,31 @@ func TestSSOUser_DoesNotTakeOverAnotherIdentity(t *testing.T) {
 		t.Errorf("새 사용자: %v", err)
 	}
 }
+
+// 정지한 계정은 이미 묶인 SSO 주체로도, 이메일로 처음 묶을 때도 들어올 수 없다
+func TestSSOUser_DisabledAccountCannotSignIn(t *testing.T) {
+	db, _ := dbtest.Open(t)
+	users := NewUsers(db, NewKeyCache(time.Minute, time.Now))
+	ctx := t.Context()
+	yes, at := true, time.Now()
+
+	if _, err := users.upsertSSOUser(ctx, oidcClaims{Subject: "kim-sub", Email: "kim@corp.local"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := users.Create(ctx, NewUser{UserID: ptr("lee@corp.local"), UserEmail: ptr("lee@corp.local")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"kim@corp.local", "lee@corp.local"} {
+		if _, err := users.Update(ctx, id, UserPatch{DisabledAt: core.Change[time.Time]{Set: true, Value: &at}}); err != nil {
+			t.Fatalf("%s 정지: %v", id, err)
+		}
+	}
+	for _, c := range []oidcClaims{
+		{Subject: "kim-sub", Email: "kim@corp.local"},
+		{Subject: "lee-sub", Email: "lee@corp.local", EmailVerified: &yes},
+	} {
+		if _, err := users.upsertSSOUser(ctx, c); !errors.Is(err, errUserDisabled) {
+			t.Errorf("%s: %v, 정지한 계정이라 거절해야 한다", c.Subject, err)
+		}
+	}
+}
