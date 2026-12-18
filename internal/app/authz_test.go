@@ -130,3 +130,27 @@ func TestAuthz_TeamUpdateIsLimitedForTeamAdmins(t *testing.T) {
 	}
 	w.expect(w.as("boss", "POST", "/team/update", `{"team_id":"t1","blocked":true}`), 403, "차단은 열지 않았다")
 }
+
+func TestAuthz_KeyCannotBeMovedToATeamWithoutRightsThere(t *testing.T) {
+	w := newAuthzWorld(t)
+	mate := map[string]string{"Authorization": "Bearer " + w.keyOf("mate")}
+	personal := jsonOf(t, w.b.doJSON("POST", "/key/generate", `{}`, mate))["key"].(string)
+	move := func(caller map[string]string, key, team string) *httptest.ResponseRecorder {
+		return w.b.doJSON("POST", "/key/update", `{"key":"`+key+`","team_id":"`+team+`"}`, caller)
+	}
+
+	w.expect(move(mate, personal, "t2"), 403, "팀원이 아닌 팀으로 자기 키 옮기기")
+	w.api.ok("POST", "/team/member_add", map[string]any{"team_id": "t2", "member": map[string]any{"user_id": "mate", "role": "user"}})
+	w.expect(move(mate, personal, "t2"), 403, "/key/update 권한 없는 팀으로 옮기기")
+
+	// 팀 admin 도 자기가 admin 이 아닌 팀으로는 못 옮긴다
+	teamKey := w.api.ok("POST", "/key/generate", map[string]any{"user_id": "mate", "team_id": "t1"})["key"].(string)
+	boss := map[string]string{"Authorization": "Bearer " + w.keyOf("boss")}
+	w.expect(move(boss, teamKey, "t2"), 403, "팀 admin 이 남의 팀으로 옮기기")
+
+	// 관리자라도 키 소유자가 팀원이 아닌 팀으로는 못 옮긴다
+	master := map[string]string{"Authorization": "Bearer " + testMasterKey}
+	w.api.ok("POST", "/team/new", map[string]any{"team_id": "t3"})
+	w.expect(move(master, teamKey, "t3"), 403, "소유자가 팀원이 아닌 팀")
+	w.expect(move(master, teamKey, "t2"), 200, "관리자가 소유자가 속한 팀으로 옮기기")
+}

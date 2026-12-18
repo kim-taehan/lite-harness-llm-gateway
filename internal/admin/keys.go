@@ -306,7 +306,40 @@ func (h *Handlers) keyToUpdate(w http.ResponseWriter, r *http.Request, key, alia
 			return auth.Key{}, false
 		}
 	}
+	if denial, denied := h.checkKeyTeamChange(ctx, p, found, fields); denied {
+		denial.Write(w)
+		return auth.Key{}, false
+	}
 	return found, true
+}
+
+// checkKeyTeamChange 는 키를 다른 팀으로 옮길 때의 권한이다(litellm validate_key_team_change 의 소속·권한 부분).
+// 키 소유자가 새 팀의 팀원이어야 하고, 호출자는 proxy_admin 이거나 새 팀에서 /key/update 를 부를 수 있어야 한다.
+// 지금 팀만 보면 팀원이 키를 남의 팀으로 옮겨 그 팀의 모델·예산을 쓸 수 있기 때문이다.
+// 모델·tpm/rpm 비교는 하지 않는다: 모델은 요청마다 키∩팀 목록으로 다시 거른다
+func (h *Handlers) checkKeyTeamChange(ctx context.Context, p auth.Principal, key auth.Key, req keyFields) (core.ProxyError, bool) {
+	newTeam := req.TeamID.Value
+	if !req.TeamID.Set || newTeam == nil || *newTeam == "" || equalPtr(newTeam, key.TeamID) {
+		return core.ProxyError{}, false
+	}
+	if _, err := h.teams.Find(ctx, *newTeam); errors.Is(err, auth.ErrTeamNotFound) {
+		return core.ProxyError{}, false // 저장할 때 팀 없음 오류로 답한다
+	} else if err != nil {
+		return h.keyCheckFailed(err), true
+	}
+	if key.UserID != nil {
+		if _, member, err := h.membership(ctx, *newTeam, *key.UserID); err != nil {
+			return h.keyCheckFailed(err), true
+		} else if !member {
+			return authStyle(403, fmt.Sprintf("User=%s is not a member of the team=%s. Check team members via `/team/info`.", *key.UserID, *newTeam)), true
+		}
+	}
+	if may, err := h.teamMemberMay(ctx, p, *newTeam, "/key/update"); err != nil {
+		return h.keyCheckFailed(err), true
+	} else if !may {
+		return authStyle(403, fmt.Sprintf("User=%s is not a Proxy Admin or Team Admin for team=%s. Please ask your Proxy Admin to allow this action under 'Member Permissions' for this team.", p.UserID, *newTeam)), true
+	}
+	return core.ProxyError{}, false
 }
 
 func keyNotFound(key, alias *string) core.ProxyError {
