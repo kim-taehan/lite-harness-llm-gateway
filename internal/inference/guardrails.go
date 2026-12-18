@@ -39,6 +39,8 @@ type Guardrails struct {
 	mu      sync.Mutex
 	cached  []*Guardrail
 	expires time.Time
+	// generation 은 forget 마다 오른다. 바꾸기 전에 읽기 시작한 결과가 바꾼 뒤에 캐시에 들어가 옛 규칙을 되살리지 않게 한다
+	generation uint64
 }
 
 func NewGuardrails(db *core.DB, now func() time.Time) *Guardrails {
@@ -66,6 +68,7 @@ func (s *Guardrails) forget() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cached = nil
+	s.generation++
 }
 
 // Create 는 설정을 검사한 뒤 저장한다. 설정이 잘못되면 ConfigError, 이름이 겹치면 ErrGuardrailNameTaken 이다
@@ -150,6 +153,7 @@ func (s *Guardrails) compiled(ctx context.Context) ([]*Guardrail, error) {
 		defer s.mu.Unlock()
 		return s.cached, nil
 	}
+	generation := s.generation
 	s.mu.Unlock()
 	records, err := s.List(ctx)
 	if err != nil {
@@ -164,7 +168,9 @@ func (s *Guardrails) compiled(ctx context.Context) ([]*Guardrail, error) {
 		built = append(built, g)
 	}
 	s.mu.Lock()
-	s.cached, s.expires = built, s.now().Add(guardrailCacheTTL)
+	if generation == s.generation {
+		s.cached, s.expires = built, s.now().Add(guardrailCacheTTL)
+	}
 	s.mu.Unlock()
 	return built, nil
 }
