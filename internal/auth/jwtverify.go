@@ -52,6 +52,9 @@ type jwtVerifier struct {
 	fetchedAt   time.Time
 	lastAttempt time.Time
 	jwksURL     string
+	// fetching 은 JWKS 를 받는 중이면 받기가 끝날 때 닫히는 채널이다. 받는 동안 mu 를 잡지 않아,
+	// 인증 서버가 느려도 쓸 수 있는 키가 있는 요청은 기다리지 않는다
+	fetching chan struct{}
 
 	warnMu sync.Mutex
 	warned map[string]time.Time
@@ -217,11 +220,12 @@ func (v *jwtVerifier) keyFor(ctx context.Context, kid string) (crypto.PublicKey,
 			return key, nil
 		}
 	}
-	if now.Sub(v.lastAttempt) >= jwksMinRefetch {
+	switch {
+	case v.fetching == nil && now.Sub(v.lastAttempt) >= jwksMinRefetch:
 		v.lastAttempt = now
-		if err := v.refresh(ctx, now); err != nil {
-			v.warn("jwks", "JWKS 가져오기 실패", err)
-		}
+		v.refreshUnlocked(ctx, now)
+	case v.fetching != nil && !v.usable(kid, now):
+		v.waitForRefresh(ctx)
 	}
 	if v.keys == nil || now.Sub(v.fetchedAt) >= jwksTTL+jwksStaleTTL {
 		return nil, errJWKSUnavailable
@@ -246,18 +250,56 @@ func (v *jwtVerifier) lookup(kid string) (crypto.PublicKey, bool) {
 	return key, ok
 }
 
-// refresh 는 JWKS 를 받아 캐시를 바꾼다. 실패하면 이전 캐시를 그대로 둔다
-func (v *jwtVerifier) refresh(ctx context.Context, now time.Time) error {
-	if v.jwksURL == "" {
+// usable 은 받기를 기다리지 않고 쓸 수 있는 키(오래됐어도 jwksStaleTTL 안)가 있는지다. mu 를 잡고 부른다
+func (v *jwtVerifier) usable(kid string, now time.Time) bool {
+	if v.keys == nil || now.Sub(v.fetchedAt) >= jwksTTL+jwksStaleTTL {
+		return false
+	}
+	_, ok := v.lookup(kid)
+	return ok
+}
+
+// refreshUnlocked 는 mu 를 놓고 JWKS 를 받은 뒤 다시 잡아 캐시를 바꾼다(mu 를 잡고 부른다). 실패하면 이전 캐시를 그대로 둔다.
+// 받은 키는 기다리는 다른 요청들도 쓰므로 이 요청이 끊겨도 받기를 멈추지 않는다(시간 제한은 HTTP 클라이언트가 건다)
+func (v *jwtVerifier) refreshUnlocked(ctx context.Context, now time.Time) {
+	done := make(chan struct{})
+	v.fetching = done
+	jwksURL := v.jwksURL
+	v.mu.Unlock()
+	keys, jwksURL, err := v.fetchKeys(context.WithoutCancel(ctx), jwksURL)
+	v.mu.Lock()
+	v.fetching = nil
+	close(done)
+	if err != nil {
+		v.warn("jwks", "JWKS 가져오기 실패", err)
+		return
+	}
+	v.keys, v.fetchedAt, v.jwksURL = keys, now, jwksURL
+}
+
+// waitForRefresh 는 mu 를 놓고 진행 중인 받기가 끝나기를 기다린 뒤 다시 잡는다(mu 를 잡고 부른다)
+func (v *jwtVerifier) waitForRefresh(ctx context.Context) {
+	done := v.fetching
+	v.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+	v.mu.Lock()
+}
+
+// fetchKeys 는 JWKS 를 받아 kid → 공개키로 읽는다. 주소를 모르면 발급자 설정에서 찾아 함께 돌려준다
+func (v *jwtVerifier) fetchKeys(ctx context.Context, jwksURL string) (map[string]crypto.PublicKey, string, error) {
+	if jwksURL == "" {
 		discovered, err := v.discoverJWKSURL(ctx)
 		if err != nil {
-			return err
+			return nil, "", err
 		}
-		v.jwksURL = discovered
+		jwksURL = discovered
 	}
-	body, err := v.get(ctx, v.jwksURL)
+	body, err := v.get(ctx, jwksURL)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
 	var doc struct {
 		Keys []struct {
@@ -272,7 +314,7 @@ func (v *jwtVerifier) refresh(ctx context.Context, now time.Time) error {
 		} `json:"keys"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return fmt.Errorf("JWKS 해석: %w", err)
+		return nil, "", fmt.Errorf("JWKS 해석: %w", err)
 	}
 	keys := map[string]crypto.PublicKey{}
 	for _, k := range doc.Keys {
@@ -291,10 +333,9 @@ func (v *jwtVerifier) refresh(ctx context.Context, now time.Time) error {
 		}
 	}
 	if len(keys) == 0 {
-		return errors.New("JWKS 에 쓸 수 있는 키가 없다")
+		return nil, "", errors.New("JWKS 에 쓸 수 있는 키가 없다")
 	}
-	v.keys, v.fetchedAt = keys, now
-	return nil
+	return keys, jwksURL, nil
 }
 
 func (v *jwtVerifier) discoverJWKSURL(ctx context.Context) (string, error) {
