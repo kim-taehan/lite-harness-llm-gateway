@@ -27,7 +27,7 @@ Claude Code 셸에는 `go` 가 PATH 에 없을 수 있다. `export PATH=/opt/hom
 
 ### 언어
 - 의존성은 표준 라이브러리 우선이다. 외부 패키지를 더하려면 설계 문서 2장 "의존성" 줄에 이유를 적는다(지금 계획은 `pgx` 하나)
-- 오류는 값이다. 예상되는 실패(예산 초과, 모델 없음)는 이름 붙은 오류(`var ErrX = errors.New(…)`)나 오류 타입으로 돌려주고 `errors.Is`·`errors.As` 로 가른다. `panic` 은 프로그래머 실수에만 쓴다
+- 오류는 값이다. 예상되는 실패(모델 없음, 키 없음)는 이름 붙은 오류(`var ErrX = errors.New(…)`)나 오류 타입으로 돌려주고 `errors.Is`·`errors.As` 로 가른다. `panic` 은 프로그래머 실수에만 쓴다
 - 오류를 감쌀 때 `fmt.Errorf("…: %w", err)` 로 원인을 남긴다. 오류를 버리지 않는다(`_ =` 는 이유 주석과 함께만)
 - 인터페이스는 쓰는 쪽 패키지에 작게 둔다. 바깥과 닿는 곳(업스트림 호출·Redis·시계)만 인터페이스로 받아 테스트에서 가짜로 바꾼다
 - 비밀 값(키, 토큰)을 담는 타입은 `String()`·`LogValue()` 가 값을 드러내지 않게 한다
@@ -59,4 +59,4 @@ Claude Code 셸에는 `go` 가 PATH 에 없을 수 있다. `export PATH=/opt/hom
 
 - 훅이 막으면 우회하지 않는다. 규칙이 틀렸다고 보이면 사용자에게 알리고 훅과 이 표를 함께 고친다
 - 훅을 고치면 `python3 .claude/hooks/test_guard_edit.py` 로 확인한다
-- 편집 훅은 Edit·Write 도구에만 걸린다. 셸(heredoc 등)로 Go 파일을 쓰지 않는다. 그래도 종료 훅과 `check.sh` 가 같은 규칙을 다시 본다
+- 편집 훅은 Edit·Write 도구에만 걸린다. 셸(heredoc 등)로 Go 파일을 쓰지 않는다. 그래도 종료 훅과 `check.sh` 가 테스트로 같은 규칙을 다시 본다(모듈 경계는 `internal/app/architecture_test.go`, 코드 관례·마이그레이션 행 쓰기는 `internal/app/conventions_test.go`. 커밋된 마이그레이션 수정은 실행 때 체크섬이 막는다). 훅 규칙을 고치면 두 테스트도 같이 고친다

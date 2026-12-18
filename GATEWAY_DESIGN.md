@@ -45,10 +45,10 @@ llm-gateway/
 └── internal/
     ├── app/        조립 지점: 설정 읽기, 모듈 라우트를 모아 auth 권한 검사로 감싸 등록, 기동·정상 종료. 모든 모듈을 가져올 수 있는 유일한 패키지
     ├── inference/  /v1/* 라우트, 채팅 파이프라인, 배포 선택, SSE 중계, 업스트림 호출(send), 모델 배포 저장소(model_deployment)
-    ├── auth/       키 검증(+캐시), Keycloak JWT, SSO, 라우트 권한 검사(Guard), 키·사용자·팀 발급·조회와 그 저장소(api_key, app_user, team, team_member)
-    ├── limits/     예산·RPM/TPM/동시성 검사, 사용량 기록, CounterStore(인터페이스)·메모리/Redis 구현, 한도·사용량 저장소(limit_policy, request_log)
+    ├── auth/       키 검증(+캐시), Keycloak JWT, SSO·로그인, 라우트 권한 검사(Guard), 키·사용자·팀·조직·프로젝트·초대의 발급·조회와 그 저장소(8.1 표)
+    ├── limits/     예산·RPM/TPM/동시성 검사, 사용량 기록·조회, CounterStore(인터페이스)·메모리/Redis 구현, 한도·사용량·고객·태그 저장소(8.1 표)
     ├── admin/      대시보드용 litellm 모양 관리 라우트, 빈 응답 핸들러. 자기 테이블은 `audit_log` 하나이고, 나머지는 다른 모듈의 공개 API 를 부른다
-    └── core/       라우트 권한 선언(Route·Access·Role), litellm 모양 오류 응답, 헬스, 구조 로그(마스킹), 메트릭, 시계, 마이그레이션 실행기
+    └── core/       라우트 권한 선언(Route·Access·Role), litellm 모양 오류 응답, 헬스, DB·트랜잭션·마이그레이션 실행기, 설정 저장(`setting`), TTL 캐시(`CachedValue`). 메트릭은 `app/metrics.go` 에 있다
 ```
 
 모듈 규칙:
@@ -70,7 +70,7 @@ llm-gateway/
 
 ### 3.1 모듈 공개 API (초안)
 
-이름과 모양은 뼈대를 만들며 다듬는다. 정해 두는 것은 **무엇을 공개하고 실패를 어떻게 돌려주는지**다. 예상되는 실패(예산 초과, 모델 없음)는 이름 붙은 오류 값(`var ErrBudgetExceeded = errors.New(…)`)이나 오류 타입으로 돌려주고 `errors.Is`·`errors.As` 로 가른다. `panic` 은 프로그래머 실수에만 쓴다.
+이름과 모양은 뼈대를 만들며 다듬는다. 정해 두는 것은 **무엇을 공개하고 실패를 어떻게 돌려주는지**다. 예상되는 실패(모델 없음, 키 없음)는 이름 붙은 오류 값(`var ErrKeyNotFound = errors.New(…)`)이나 오류 타입으로 돌려주고 `errors.Is`·`errors.As` 로 가른다. 한도 거절(예산 초과·속도 제한)은 호출자가 가를 일이 없어 litellm 모양의 `core.ProxyError` 로 바로 돌려준다. `panic` 은 프로그래머 실수에만 쓴다.
 
 ```go
 // auth
@@ -104,23 +104,20 @@ func (r *UsageRecorder) Record(u UsageEvent)    // 채널에 넣고 바로 돌�
 // core
 type Route struct { Method, Path string; Access Access; Handler http.HandlerFunc }
 type ProxyError struct { Status int; Message, Type string; Param any }   // 4.3 오류 모델. 본문을 만드는 곳은 core 한 곳
-type ClusterBus interface {                     // 인스턴스 사이 알림. 메모리 구현은 자기 인스턴스에만 전달
-    Publish(ctx context.Context, event ClusterEvent) error
-    Subscribe(ctx context.Context) <-chan ClusterEvent
-}
 ```
 
-### 3.2 모듈 간 알림
+### 3.2 캐시와 인스턴스 사이 반영
 
-| 이벤트 | 내는 곳 | 받는 곳 | 하는 일 |
+인스턴스 사이 알림(pub/sub, 이벤트 버스)은 두지 않는다. 캐시는 TTL 로만 맞춘다. 알림 없이도 TTL 안에 반영되고, 인스턴스가 하나인 작은 사이트에는 알림이 필요 없기 때문이다. 늦은 반영이 문제가 되면 그때 Redis pub/sub 을 더한다.
+
+| 캐시 | 모듈 | TTL | 같은 인스턴스의 변경 |
 |---|---|---|---|
-| `KeyChanged(keyId)` | auth(키 수정·차단·삭제·재생성) | auth | 키 캐시에서 지운다 |
-| `TeamChanged(teamId)` | auth | auth | 그 팀 키들의 캐시를 지운다 |
-| `DeploymentChanged` | inference(모델 추가·수정·삭제) | inference | 배포 목록 캐시를 다시 읽는다 |
-| `LimitPolicyChanged(scope, id)` | limits | limits | 한도 캐시를 지운다 |
+| 키(`KeyCache`) | auth | 60초(litellm 기본과 같다) | 키·사용자·팀을 바꾸면 그 자리에서 지운다 |
+| IP 허용 목록·본문 저장 스위치·라우터 설정(`core.CachedValue`) | auth·limits·inference | 30초 | 관리 API 가 지운다 |
+| 가드레일 | inference | 5초 | 관리 API 가 지운다 |
+| 배포 목록 | inference | 캐시 없음(요청마다 읽는다) | — |
 
-- 같은 인스턴스 안에서는 받는 모듈이 등록한 함수를 직접 부르고(구독 목록), 다른 인스턴스로는 `ClusterBus` 로 보낸다. Redis 구현은 pub/sub, 메모리 구현은 아무 데도 보내지 않는다(인스턴스 1개라 필요 없다)
-- pub/sub 은 메시지를 잃을 수 있다. 그래서 캐시에는 항상 TTL(키 30초, 배포 30초)을 둔다. 알림은 빨리 반영하는 수단이고 정확성은 TTL 이 보장한다(litellm 도 30초 주기 재조회 + pub/sub)
+- 다른 인스턴스에서 바꾼 값은 TTL 이 지나야 보인다. 그래서 키를 막거나 지워도 다른 인스턴스에서는 최대 60초 동안 통과할 수 있다
 
 ### 3.3 실행 구조 (goroutine 과 백그라운드 작업)
 
@@ -131,9 +128,10 @@ type ClusterBus interface {                     // 인스턴스 사이 알림. �
 |---|---|---|---|
 | UsageWriter | limits | 100건 또는 1초 | 인스턴스마다 돈다(각자 자기 채널) |
 | 예산 리셋 | limits | 1분 | `FOR UPDATE SKIP LOCKED` 로 같은 행을 한 대만 잡는다(별도 락 불필요) |
-| 배포 헬스체크·쿨다운 해제 | inference | 설정값 | 인스턴스마다(쿨다운은 인스턴스별로 둬도 된다. litellm 과 같다) |
-| `ClusterBus` 구독 | core | 상시 | 인스턴스마다 |
 | `request_log` 보관 기간 삭제 | limits | 기동 때와 하루마다(90일 고정) | 같은 조건의 `DELETE` 라 여러 대가 돌아도 결과가 같다(락 불필요). 보관 기간 환경 변수는 필요해질 때 더한다 |
+| `audit_log` 보관 기간 삭제 | admin | 하루마다(`GATEWAY_AUDIT_RETENTION_DAYS`) | 같다 |
+
+배포 헬스체크 작업은 없다. 쿨다운은 요청 경로에서 실패를 세어 정한다(인스턴스별, litellm 과 같다).
 
 정상 종료 순서:
 1. 새 요청을 받지 않는다(readiness 를 내린다)
@@ -147,7 +145,7 @@ k8s 의 `terminationGracePeriodSeconds` 는 2번 대기 시간보다 길게 잡�
 
 | 단계 | 처리 | 실패 |
 |---|---|---|
-| 1 | `Authorization: Bearer` 또는 `x-api-key` → SHA-256 → 30초 캐시 → `api_key` 조회(미스일 때만 DB). 만료·삭제·차단 확인 | 401 |
+| 1 | `Authorization: Bearer` 또는 `x-api-key` → SHA-256 → 60초 캐시 → `api_key` 조회(미스일 때만 DB). 만료·삭제·차단 확인 | 401 |
 | 2 | 모델 접근 검사(키·팀의 허용 모델) | 403 |
 | 3 | 예산 확인: DB spend + `CounterStore` 누적분 < max_budget(키·팀) | 429 `budget_exceeded` |
 | 4 | 속도 제한: RPM·TPM(고정 윈도우, `CounterStore`), 배포별 동시성 제한(`CounterStore`) | 429 `rate_limit_exceeded` |
@@ -204,15 +202,15 @@ OpenAI 오류 형식을 쓴다(litellm 과 같다). 모듈은 이름 붙은 오�
 | 허용되지 않은 모델·경로 | 403 | `permission_error` | `model_not_allowed` / `forbidden` |
 | 없는 모델 | 404 | `invalid_request_error` | `model_not_found` |
 | 요청 형식 오류·컨텍스트 초과 | 400 | `invalid_request_error` | `bad_request` / `context_length_exceeded` |
-| 예산 초과 | 429 | `rate_limit_error` | `budget_exceeded` |
+| 예산 초과 | 422 | `budget_exceeded` | `"422"` (litellm 과 같다) |
 | RPM·TPM·동시성 초과 | 429 | `rate_limit_error` | `rate_limit_exceeded` (+`Retry-After`) |
-
-성공 응답에는 한도가 있는 대상마다 litellm v3 리미터와 같은 `x-ratelimit-{api_key\|team\|user}-{limit\|remaining}-{requests\|tokens\|max_parallel_requests}` 헤더를 싣는다(스트림 포함, 헤더는 본문보다 먼저 나간다). 값은 검사 시점의 스냅샷이고 응답 뒤 토큰 정산은 반영하지 않는다. 한도가 없는 키의 응답에는 싣지 않는다.
-성공 응답에는 litellm `get_custom_headers` 가운데 값을 아는 것도 싣는다: `x-litellm-model-id`·`model-name`(`프로바이더/업스트림 모델`)·`model-api-base`(쿼리 뺌)·`version`·`response-duration-ms`·`key-spend`, 정했을 때만 `key-tpm-limit`·`key-rpm-limit`·`key-max-budget`, 스트림이 아닐 때만 `response-cost`(litellm 도 스트림 시작 때는 비용을 모른다). 숫자는 Python `str(float)` 모양이다. 비용 세부 항목(할인·마진·캐시)은 그 기능이 없어 싣지 않는다.
 | 업스트림 5xx | 502 | `server_error` | `upstream_error` |
 | 업스트림 연결 실패 | 503 | `server_error` | `upstream_unavailable` |
 | 배포가 모두 쿨다운 | 429 | `all_deployments_in_cooldown` | `no_deployments_available` (+`retry-after`, litellm 문구) |
 | 업스트림 타임아웃 | 504 | `server_error` | `upstream_timeout` |
+
+성공 응답에는 한도가 있는 대상마다 litellm v3 리미터와 같은 `x-ratelimit-{api_key\|team\|user}-{limit\|remaining}-{requests\|tokens\|max_parallel_requests}` 헤더를 싣는다(스트림 포함, 헤더는 본문보다 먼저 나간다). 값은 검사 시점의 스냅샷이고 응답 뒤 토큰 정산은 반영하지 않는다. 한도가 없는 키의 응답에는 싣지 않는다.
+성공 응답에는 litellm `get_custom_headers` 가운데 값을 아는 것도 싣는다: `x-litellm-model-id`·`model-name`(`프로바이더/업스트림 모델`)·`model-api-base`(쿼리 뺌)·`version`·`response-duration-ms`·`key-spend`, 정했을 때만 `key-tpm-limit`·`key-rpm-limit`·`key-max-budget`, 스트림이 아닐 때만 `response-cost`(litellm 도 스트림 시작 때는 비용을 모른다). 숫자는 Python `str(float)` 모양이다. 비용 세부 항목(할인·마진·캐시)은 그 기능이 없어 싣지 않는다.
 
 code 문자열은 litellm 이 실제로 내는 값과 맞춘다(계약 테스트로 확인, 다르면 litellm 쪽을 따른다).
 - 인증 행은 litellm 소스로 확인했다(`auth/auth_exception_handler.py` `_as_proxy_exception`, `_types.py` `ProxyException.to_dict`). litellm 의 `code` 는 OpenAI 코드가 아니라 HTTP 상태 문자열이다. 나머지 행은 해당 기능을 만들 때 같은 방법으로 확인해 고친다
@@ -275,7 +273,7 @@ litellm 의 `frequency_penalty → repeat_penalty` 이름 바꾸기는 의미가
 - `CounterStore` 구현은 둘이다. 메모리(기본, 인스턴스 1개 전용)와 Redis(옵션, 여러 대). 설정으로 고르고, Redis 없이 여러 대를 띄우면 한도가 대수만큼 늘어나므로 지원하지 않는다
 - 카운터 채우기: 메모리 구현은 기동 시 DB 값으로 채운다. Redis 구현은 키가 **없을 때만** DB 값으로 채우고(`SET NX`), 있으면 Redis 값을 그대로 쓴다(지금 주기는 Redis 가 가장 정확하고 DB 는 배치만큼 늦다). Redis 가 비워지면 다음 요청에서 같은 규칙으로 다시 채운다. 최대 1초치 배치분이 덜 세어질 수 있고, 이미 허용한 오차다
 - Redis 카운터 키의 TTL 은 예산 주기(`budget_reset_at`)와 RPM·TPM 윈도우에 맞춘다. 주기가 바뀌면 키가 저절로 사라진다
-- Redis 를 쓰면 키 차단·삭제를 pub/sub 로 알려 모든 인스턴스의 키 캐시를 지운다. 메모리 구현은 자기 캐시만 지운다
+- 키 차단·삭제는 바꾼 인스턴스의 키 캐시만 지운다. 다른 인스턴스는 캐시 TTL(60초) 안에 반영된다(3.2)
 - spend 는 배치에서 `spend = spend + ?` 로 더한다(여러 인스턴스가 같은 행을 갱신해도 맞게)
 - 예산 주기 리셋은 `budget_reset_at` 컬럼과 주기 job 으로 한다. litellm 은 600초 간격이라 최대 10분 늦는다. 새 설계는 1분 간격이면 충분하다(추천). 여러 대일 때 한 대만 실행되게 PostgreSQL advisory lock 을 잡는다
 - 요청 전에 최대 비용을 미리 잡는 예약 방식은 만들지 않는다(1차에는 과하다)
@@ -317,22 +315,33 @@ type CounterStore interface {
 - `audit_log`: 관리 변경 기록(litellm 은 유료라 쓰지 않았지만 운영자에게 필요하다). 9장에 기록 범위
 - 키 재생성은 `api_key.token` 교체 + 옛 해시 유예 기간(`deprecated_api_key`: `token`, `active_token`, `revoke_at`, auth 소유)
 
-**넣지 않을 것**: MCP·에이전트·벡터·프롬프트·워크플로 같은 부가 기능 테이블 약 50개, 삭제 사본 테이블(soft delete 로 대체), 일별 롤업(처음에는 `request_log` GROUP BY. 느려지면 추가), 요청·응답 본문 컬럼(litellm 도 기본 꺼짐). 본문은 2026-11-30 에 `request_log` 가 아닌 별도 표 `request_body` 로 넣었다(집계가 읽는 표를 무겁게 하지 않으려고, `docs/security/request-body-logging.md`).
-### 8.1 테이블 (초안)
+**넣지 않을 것**: MCP·에이전트·벡터·프롬프트·워크플로 같은 부가 기능 테이블 약 50개, 일별 롤업(처음에는 `request_log` GROUP BY. 느려지면 추가), 요청·응답 본문 컬럼(litellm 도 기본 꺼짐). 본문은 2026-11-30 에 `request_log` 가 아닌 별도 표 `request_body` 로 넣었다(집계가 읽는 표를 무겁게 하지 않으려고, `docs/security/request-body-logging.md`).
+### 8.1 테이블
 
-| 테이블 | 소유 | 주요 컬럼 |
+칸의 정본은 마이그레이션(`internal/core/migrations/`)이다. 이 표는 소유 모듈과 쓰임만 적는다. 테이블을 쓰는(INSERT·UPDATE·DELETE) 코드는 소유 모듈에만 있다.
+
+| 테이블 | 소유 | 쓰임 |
 |---|---|---|
-| `app_user` | auth | `id`, `email`(unique), `name`, `role`(litellm 역할 문자열), `sso_subject`(Keycloak `sub`, unique), `password_hash`(비상 관리자만), `created_at`, `deleted_at` |
-| `team` | auth | `id`, `alias`(unique), `models`(허용 모델), `blocked`, `created_at`, `deleted_at` |
-| `team_member` | auth | `team_id`, `user_id`, `role`(`admin`·`user`), PK(team_id, user_id) |
-| `api_key` | auth | `id`, `key_hash`(unique), `key_prefix`(표시용), `name`, `user_id`, `team_id`, `models`, `blocked`, `expires_at`, `previous_key_hash`, `previous_expires_at`, `last_used_at`, `created_at`, `deleted_at` |
-| `limit_policy` | limits | `scope`(`key`·`team`), `target_id`, `max_budget`, `spend`, `tpm_limit`, `rpm_limit`, `max_parallel`, `budget_duration`, `budget_reset_at`, `updated_at`, PK(scope, target_id) |
-| `model_deployment` | inference | `id`, `model_name`(클라이언트가 부르는 이름, 그룹), `provider`, `base_url`, `upstream_model`, `api_key_encrypted`, `weight`, `order`, `max_parallel`, `input_cost_per_token`, `output_cost_per_token`, `active`, `created_at`, `updated_at` |
-| `request_log` | limits | `request_id`, `created_at`, `key_id`, `user_id`, `team_id`, `model`, `deployment_id`, `prompt_tokens`, `completion_tokens`, `usage_source`(`provider`·`estimate`), `cost`, `status`(`success`·`error`·`cancelled`), `http_status`, `error_code`, `latency_ms`, `ttft_ms`, `session_id`(요청이 밝힌 대화 id, 없으면 NULL) |
-| `audit_log` | admin | `id`, `updated_at`, `changed_by`, `changed_by_api_key`, `action`, `table_name`, `object_id`, `before_value`, `updated_values`(jsonb, 비밀 값 제외). litellm LiteLLM_AuditLog 와 같은 모양이라 대시보드 감사 화면이 그대로 읽는다. 변조 방지로 `seq`·`prev_hash`·`row_hash`(마스터 키 파생 키의 HMAC 해시 체인, advisory lock 으로 한 줄씩 잇는다)를 더했고 `GET /audit/verify` 가 확인한다 |
+| `app_user` | auth | 사용자. 역할, 비밀번호 해시, SSO 주체, 대시보드 로그아웃·비밀번호 변경 시각(그 전에 받은 로그인 키 거부), 정지 시각 |
+| `team`, `team_member` | auth | 팀과 팀원(`admin`·`user`), 팀원 권한 목록 |
+| `organization`, `organization_member` | auth | 조직과 조직원 |
+| `project` | auth | 프로젝트(팀 아래 키 묶음) |
+| `api_key` | auth | 가상 키. `token` 은 키 해시 |
+| `deprecated_api_key` | auth | 재발급한 키의 옛 해시와 유예 끝 시각 |
+| `deleted_api_key`, `deleted_user` | auth | 지운 키·사용자 기록. 지운 사용자는 아직 유효한 SSO 토큰이 계정을 다시 만들지 못하게 남긴다 |
+| `invitation` | auth | 초대 링크 |
+| `sso_identity_assertion` | auth | 보관한 IdP 토큰(봉인) |
+| `limit_policy`, `limit_model_policy` | limits | 대상(키·팀·사용자·팀원·프로젝트·조직·고객·태그·프로바이더)별 한도·spend·리셋 시각, 모델별 한도 |
+| `customer`, `tag` | limits | 등록한 고객(end user)과 태그. 등록한 것만 사용액을 쌓는다 |
+| `request_log` | limits | 요청별 사용량. 기록 시점의 `key_token`·`user_id`·`team_id` 를 함께 남긴다 |
+| `request_body` | limits | 요청·응답 본문(켰을 때만, `docs/security/request-body-logging.md`) |
+| `model_deployment` | inference | 모델 배포와 봉인한 업스트림 키 |
+| `guardrail` | inference | 가드레일 규칙 |
+| `audit_log` | admin | 관리 변경 기록. litellm LiteLLM_AuditLog 와 같은 모양이라 대시보드 감사 화면이 그대로 읽는다. 변조 방지로 `seq`·`prev_hash`·`row_hash`(마스터 키 파생 키의 HMAC 해시 체인, advisory lock 으로 한 줄씩 잇는다)를 더했고 `GET /audit/verify` 가 확인한다 |
+| `setting` | core | 이름-값 설정 표. 각 모듈이 자기 이름(IP 허용 목록, 본문 저장, 라우터 설정 등)만 읽고 쓴다 |
 
-- 다른 모듈의 id 를 가리키는 컬럼(`request_log.key_id`, `limit_policy.target_id` 등)에는 외래 키를 걸지 않는다. 모듈 경계를 넘는 제약이고, 삭제는 soft delete 라 고아 행이 생기지 않는다. 같은 모듈 안(`api_key.team_id → team`)에는 건다
-- `request_log` 인덱스: (`created_at`), (`key_id`, `created_at`), (`team_id`, `created_at`), (`user_id`, `created_at`), (`session_id`, `created_at`)(세션 id 가 있는 행만). 파티셔닝은 보관 기간 삭제가 느려지면 월 단위로 추가한다
+- 다른 모듈의 id 를 가리키는 컬럼(`request_log.key_token`, `limit_policy.target_id` 등)에는 외래 키를 걸지 않는다. 모듈 경계를 넘는 제약이기 때문이다. 그래서 키·사용자를 지울 때 그 대상의 `limit_policy` 행은 admin 이 소유 모듈 API 로 함께 지운다. 같은 모듈 안(`api_key.team_id → team`)에는 건다
+- `request_log` 인덱스: (`created_at`), (`key_token`, `created_at`), (`team_id`, `created_at`), (`user_id`, `created_at`), (`session_id`, `created_at`)(세션 id 가 있는 행만). 파티셔닝은 보관 기간 삭제가 느려지면 월 단위로 추가한다
 - 세션 저장 테이블은 두지 않는다. 세션은 litellm 과 같이 서명된 `token` 쿠키(JWT)라 서버 상태가 없고, 여러 대여도 sticky session 이 필요 없다
 
 spend 는 `numeric` 으로 저장한다(litellm 은 Float). 스키마 변경은 마이그레이션 파일(`<4자리 번호>_<이름>.sql`)로만 하고, 적용된 파일은 고치지 않는다. 마이그레이션은 스키마만 바꾼다(행을 다시 쓰는 UPDATE·DELETE 금지).
@@ -428,17 +437,22 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 | `GATEWAY_COUNTER_STORE` | `memory` | `memory`(인스턴스 1개) 또는 `redis`(여러 대). 틀린 값이면 기동 거부 |
 | `GATEWAY_REDIS_URL` | 없음 | `counter-store=redis` 일 때 필수(`redis://[:비밀번호@]호스트:6379/0`, TLS 는 `rediss://`). 기동 때 연결을 확인하고 닿지 않으면 기동하지 않는다. 운영 중 장애는 메모리 카운터로 이어서 처리한다(연속 3번 실패하면 5초간 Redis 를 건너뜀) |
 | `GATEWAY_LIMITS_FAIL_CLOSED` | `false` | Redis 장애 시 요청 거부 여부(litellm `fail_closed_rate_limit_enforcement`). 구현함: 서킷 브레이커가 열린 동안 카운터가 필요한 한도(RPM·TPM·TPD·동시성)가 걸린 요청만 503. 브레이커가 열리기 전 연속 실패 3번까지와 열린 시간이 지난 시험 요청은 메모리로 처리된다. `redis` 저장소에서만 쓸 수 있다 |
-| `GATEWAY_USAGE_BATCH_SIZE` / `_FLUSH_INTERVAL` / `_QUEUE_CAPACITY` | `100` / `1s` / `10000` | 사용량 배치 |
-| `GATEWAY_KEY_CACHE_TTL` | `30s` | 키 캐시 |
-| `GATEWAY_UPSTREAM_CONNECT_TIMEOUT` / `_READ_TIMEOUT` | `5s` / `300s` | 업스트림 |
-| `GATEWAY_DRAIN_TIMEOUT` | `60s` | 정상 종료 시 스트림 대기 |
-| `GATEWAY_REQUEST_LOG_RETENTION` | `90d` | 보관 기간 |
-| `GATEWAY_KEYCLOAK_ISSUER` / `_CLIENT_ID` | 없음 | SSO(실제 이름은 `GATEWAY_SSO_ISSUER`·`GATEWAY_SSO_CLIENT_ID`) |
+| `GATEWAY_SSO_ISSUER` / `_CLIENT_ID` | 없음 | SSO(Keycloak) |
 | `GATEWAY_JWT_ISSUER` / `_AUDIENCE` / `_JWKS_URL` | 없음(꺼짐) | Keycloak 토큰으로 API 직접 호출. 발급자가 있어야 켜지고 대상은 필수 |
 | `GATEWAY_GROUP_MAP` / `GATEWAY_GROUPS_CLAIM` | 없음 | Keycloak 그룹 → 팀·관리자 표. JWT 호출과 SSO 로그인이 같이 쓴다(`docs/security/group-mapping.md`) |
 | (없음) | | `model_deployment.api_key_encrypted`(업스트림 키)의 암호화 키는 별도 환경 변수 없이 마스터 키에서 용도별로 파생한다(`HMAC(마스터, 용도)`, 로그인 키와 같은 방식). 마스터 키를 바꾸면 저장된 업스트림 키는 풀 수 없고, 그 모델의 추론만 실패하며 모델 편집에서 키를 다시 넣으면 된다 |
 
 설정 키 이름은 우리 것으로 두되, 같은 뜻의 litellm 설정이 있으면 표에 함께 적는다.
+
+다음은 환경 변수 없이 코드에 고정한 값이다(`internal/app/app.go`). 바꿀 요구가 생기면 그때 환경 변수로 연다.
+
+| 값 | 고정값 |
+|---|---|
+| 사용량 배치(건수 / 주기 / 채널 크기) | `100` / `1s` / `10000` |
+| 키 캐시 TTL | `60s`(litellm 기본과 같다) |
+| 정상 종료 시 스트림 대기 | `60s` |
+| `request_log` 보관 기간 | `90일` |
+| 업스트림 HTTP 클라이언트 시간 제한 | `upstreamClient()` 안 |
 
 ### 11.2 배포 형태
 
@@ -449,11 +463,11 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 
 - **관리 화면은 게이트웨이 실행 파일에 들어 있다**(2026-11-30, `docs/webui.md`). `http(s)://게이트웨이/ui/` 로 열고 같은 출처라 웹 SSO 가 된다. 따로 내리는 화면 컨테이너는 없다(2026-11-28 까지는 litellm 대시보드를 넣었다)
 - 컨테이너 이미지는 폐쇄망 반입용으로 만든다. 런타임에 아무것도 내려받지 않는다
-- 헬스: liveness·readiness 는 litellm 과 같이 인증 없이 연다. readiness 는 DB 연결(Redis 를 켰으면 Redis 도)을 본다
+- 헬스: liveness·readiness 는 litellm 과 같이 인증 없이 연다. readiness 는 DB 연결만 본다. Redis 장애는 메모리 카운터로 이어서 처리하므로(11.1 `GATEWAY_REDIS_URL`) 트래픽을 빼지 않는다
 
 ### 11.3 관측
 
-- 메트릭: Micrometer + Prometheus 형식 `/metrics`(인증 여부는 litellm 기본을 따른다). 요청 수·지연·첫 토큰까지 시간·토큰 수(모델·키·팀별), 429 사유별 수, 사용량 채널 길이와 버린 건수, 배치 쓰기 실패, Redis 서킷 상태, 배포별 동시 요청 수
+- 메트릭: Prometheus 텍스트 형식 `/metrics`(외부 패키지 없이 `app/metrics.go` 가 쓴다)(인증 여부는 litellm 기본을 따른다). 요청 수·지연·첫 토큰까지 시간·토큰 수(모델·키·팀별), 429 사유별 수, 사용량 채널 길이와 버린 건수, 배치 쓰기 실패, Redis 서킷 상태, 배포별 동시 요청 수
 - 로그: 구조 JSON, 기본 INFO. 요청마다 요청 ID 를 남기고 응답 헤더로도 돌려준다(litellm `x-litellm-call-id` 와 같은 이름). 키·토큰·`Authorization` 은 마스킹하고 본문은 남기지 않는다
 - 트레이싱: 1차에는 넣지 않는다. 필요해지면 폐쇄망 안의 수집기로만 보낸다
 
@@ -463,7 +477,7 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 |---|---|---|
 | 단위 | 한도 계산, 배포 선택, 오류 변환, SSE 정규화 | `go test`, 가짜 시계·`httptest` 업스트림·메모리 `CounterStore` |
 | 모듈 | 모듈 하나의 공개 API 동작 | 패키지 단위 `go test`, 다른 모듈은 인터페이스 가짜 |
-| 경계 | 순환 의존, `internal` 참조, 라우트 권한 선언 누락 | `ApplicationModules.verify()`, 라우트 검사 테스트 |
+| 경계 | 순환 의존, `internal` 참조, 모듈 의존 방향, 라우트 권한 선언 누락 | 컴파일러, `internal/app/architecture_test.go`, 라우트 검사 테스트 |
 | 계약 | OpenAI SDK 요청·응답 모양, 대시보드가 기대하는 관리 API 모양 | OpenAI SDK 실호출, 대시보드 `schema.d.ts`·litellm OpenAPI 스냅샷과 비교 |
 | 저장소 | pgx 쿼리, 마이그레이션, Redis Lua 스크립트 | 실제 PostgreSQL·Redis. 테스트 도우미가 `docker run` 으로 띄우고(외부 패키지 없이 `os/exec`), `GATEWAY_TEST_DATABASE_URL` 이 있으면 그것을 쓴다. Docker 가 없으면 건너뛰지 않고 실패한다(CI 에서 조용히 빠지지 않게). 폐쇄망 CI 는 이미지를 미리 반입 |
 | e2e | 실제 Ollama 스트리밍, 끊김 시 취소, 외부 연결 0 | 외부 네트워크를 막은 compose |
@@ -474,7 +488,7 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 | 단계 | 내용 | 끝났다는 기준 |
 |---|---|---|
 | M1 (완료 2026-11-21) | 신원 기반: DB(pgx·마이그레이션), 마스터 키 인증, 라우트 권한 선언, 오류 envelope, 팀·사용자·팀원 관리 API(litellm 모양) | 마스터 키로 팀·사용자를 만들고 팀에 사용자를 넣고 조회한다. 다른 키·키 없음은 401 |
-| M2 | 키 발급·수정·차단·삭제·조회(`/key/*`), 키 검증(30초 캐시) | 발급한 키로 인증되고, 차단하면 401 |
+| M2 | 키 발급·수정·차단·삭제·조회(`/key/*`), 키 검증(60초 캐시) | 발급한 키로 인증되고, 차단하면 401 |
 | M3 | 추론 프록시: chat(스트리밍)·models·embeddings, 모델 관리 API, 예산·제한, 배치 기록, 사용량 조회, `/metrics` | OpenAI SDK 가 주소·키만 바꿔 동작, 클라이언트 끊김 시 업스트림 취소 확인, 운영자가 사용량을 본다 |
 | M4 | Keycloak SSO·JWT 직접 인증, 그룹 매핑, 대시보드 | SSO 로그인으로 키 발급, JWT 로 API 호출 |
 | M5 | 후순위 필요한 것만: `/v1/completions`, `/v1/responses`, `/v1/messages`, 이미지·음성, openai-compatible 프로바이더. **빈 응답으로 둔 화면을 필요할 때 실제 기능으로 교체**(예: 예산 객체, 비용 설정, 라우터 설정, 가드레일). 교체는 화면 단위로 하나씩 | 사용자가 요청한 것만. 교체한 화면은 브라우저에서 동작 확인 |
