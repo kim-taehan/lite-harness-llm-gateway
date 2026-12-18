@@ -91,8 +91,8 @@ type Authenticator struct {
 	proxies TrustedProxies
 }
 
-func NewAuthenticator(masterKey MasterKey, keys *Keys, users *Users, teams *Teams, cache *KeyCache, now func() time.Time) *Authenticator {
-	return &Authenticator{masterKey: masterKey, keys: keys, users: users, teams: teams, projects: NewProjects(keys.db, cache), cache: cache,
+func NewAuthenticator(masterKey MasterKey, keys *Keys, users *Users, teams *Teams, projects *Projects, cache *KeyCache, now func() time.Time) *Authenticator {
+	return &Authenticator{masterKey: masterKey, keys: keys, users: users, teams: teams, projects: projects, cache: cache,
 		logins: newLoginKeys(masterKey), now: now}
 }
 

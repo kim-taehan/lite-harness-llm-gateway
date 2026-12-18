@@ -26,7 +26,7 @@ func guarded(t *testing.T, access core.Access) http.Handler {
 		p, _ := PrincipalFrom(r.Context())
 		core.WriteJSON(w, http.StatusOK, p.UserID)
 	}
-	return NewAuthenticator(key, NewKeys(db, cache), users, NewTeams(db, users, cache), cache, time.Now).Guard(core.Route{Method: http.MethodGet, Path: "/x", Access: access, Handler: handler})
+	return NewAuthenticator(key, NewKeys(db, cache), users, NewTeams(db, users, cache), NewProjects(db, cache), cache, time.Now).Guard(core.Route{Method: http.MethodGet, Path: "/x", Access: access, Handler: handler})
 }
 
 func call(h http.Handler, header map[string]string) *httptest.ResponseRecorder {
