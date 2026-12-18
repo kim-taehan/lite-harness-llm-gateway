@@ -71,6 +71,51 @@ func TestChat_ClientDisconnectCancelsUpstreamAndRecordsEstimate(t *testing.T) {
 	}
 }
 
+// 스트림이 아닌 응답도 본문을 받는 중에 클라이언트가 끊으면 업스트림 오류(502)가 아니라 취소(499)다
+func TestChat_ClientDisconnectDuringWholeResponseIsCancelledNotUpstreamError(t *testing.T) {
+	started := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"c1","choices":[`)
+		w.(http.Flusher).Flush()
+		close(started)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(upstream.Close)
+	h, _, pool := testGateway(t)
+	api := apiClient{t: t, h: h}
+	api.ok("POST", "/model/new", map[string]any{"model_name": "m1", "litellm_params": map[string]any{"model": "ollama/x", "api_base": upstream.URL}})
+	key := api.ok("POST", "/key/generate", map[string]any{})["key"].(string)
+
+	gateway := httptest.NewServer(h)
+	t.Cleanup(gateway.Close)
+	ctx, cancel := context.WithCancel(t.Context())
+	req, _ := http.NewRequestWithContext(ctx, "POST", gateway.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"m1","messages":[{"role":"user","content":"hello"}]}`))
+	req.Header.Set("Authorization", "Bearer "+key)
+	go func() {
+		<-started
+		cancel()
+	}()
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		_ = resp.Body.Close()
+	}
+
+	var status string
+	var httpStatus int
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		err := pool.QueryRow(t.Context(), "SELECT status, http_status FROM request_log").Scan(&status, &httpStatus)
+		if err == nil || time.Now().After(deadline) {
+			break
+		}
+		<-time.After(20 * time.Millisecond)
+	}
+	if status != "cancelled" || httpStatus != 499 {
+		t.Errorf("request_log = %s %d, want cancelled 499", status, httpStatus)
+	}
+}
+
 func TestChat_UpstreamErrorBodyAndStatusAreRelayedAndRecorded(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

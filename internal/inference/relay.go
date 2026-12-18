@@ -131,7 +131,7 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 	defer resp.Body.Close()
 
 	if !req.stream || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		h.relayWhole(w, resp, x, api, req.guardrails)
+		h.relayWhole(r.Context(), w, resp, x, api, req.guardrails)
 		return
 	}
 	var guard *streamGuard
@@ -216,8 +216,12 @@ func (x *exchange) cancel() {
 }
 
 // relayWhole 은 성공한 스트림이 아닌 응답이다. model 을 처리한 모델 이름으로 되돌린다(설계 5장 1번)
-func (h *Handlers) relayWhole(w http.ResponseWriter, resp *http.Response, x *exchange, api upstreamAPI, guardrails []*Guardrail) {
+func (h *Handlers) relayWhole(ctx context.Context, w http.ResponseWriter, resp *http.Response, x *exchange, api upstreamAPI, guardrails []*Guardrail) {
 	data, err := io.ReadAll(resp.Body)
+	if err != nil && ctx.Err() != nil {
+		x.cancel() // 본문을 받는 중에 클라이언트가 끊었다. 업스트림 오류로 세지 않는다
+		return
+	}
 	if err != nil {
 		x.fail(502, "upstream_error")
 		core.ProxyError{Status: 502, Type: "server_error", Message: "Upstream response could not be read."}.Write(w)
