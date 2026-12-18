@@ -463,7 +463,7 @@ func (h *Handlers) deleteKeys(w http.ResponseWriter, r *http.Request) {
 		if _, err := h.keys.Delete(ctx, tokens, p.UserID); err != nil {
 			return err
 		}
-		return h.limits.Delete(ctx, limits.ScopeKey, tokens)
+		return h.dropLimits(ctx, limitCleanup{limits.ScopeKey: tokens})
 	})
 	if err != nil {
 		h.internalError(w, r, err)
