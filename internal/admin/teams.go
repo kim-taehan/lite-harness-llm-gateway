@@ -206,26 +206,15 @@ func (h *Handlers) deleteTeams(w http.ResponseWriter, r *http.Request) {
 	}
 	ids := unique(req.TeamIDs)
 	caller := principal(r.Context())
-	// 팀과 그 팀·팀원의 한도를 함께 지운다(팀 키는 auth 가 사본으로 옮긴다)
 	err := h.db.InTx(r.Context(), func(ctx context.Context) error {
-		memberTargets, err := h.memberTargetsOfTeams(ctx, ids)
-		if err != nil {
-			return err
-		}
-		projectIDs, err := h.projects.IDsOfTeams(ctx, ids) // 팀을 지우면 프로젝트도 함께 지워지므로 그 한도도 치운다
+		cleanup, err := h.teamLimits(ctx, ids)
 		if err != nil {
 			return err
 		}
 		if err := h.teams.Delete(ctx, ids, caller.UserID); err != nil {
 			return err
 		}
-		if err := h.limits.Delete(ctx, limits.ScopeProject, projectIDs); err != nil {
-			return err
-		}
-		if err := h.limits.Delete(ctx, limits.ScopeTeamMember, memberTargets); err != nil {
-			return err
-		}
-		return h.limits.Delete(ctx, limits.ScopeTeam, ids)
+		return h.dropLimits(ctx, cleanup)
 	})
 	var notFound *auth.NotFoundError
 	switch {
@@ -392,14 +381,14 @@ func (h *Handlers) deleteMember(w http.ResponseWriter, r *http.Request) {
 	}
 	var team auth.Team
 	err := h.db.InTx(r.Context(), func(ctx context.Context) error {
-		target, err := h.memberTarget(ctx, *req.TeamID, req.UserID, req.UserEmail)
+		cleanup, err := h.memberLimits(ctx, *req.TeamID, req.UserID, req.UserEmail)
 		if err != nil {
 			return err
 		}
-		if team, err = h.teams.RemoveMember(ctx, *req.TeamID, req.UserID, req.UserEmail, principal(ctx).UserID); err != nil || target == "" {
+		if team, err = h.teams.RemoveMember(ctx, *req.TeamID, req.UserID, req.UserEmail, principal(ctx).UserID); err != nil {
 			return err
 		}
-		return h.limits.Delete(ctx, limits.ScopeTeamMember, []string{target}) // 다시 들어오는 팀원이 옛 한도·사용액을 물려받지 않게 한다
+		return h.dropLimits(ctx, cleanup)
 	})
 	switch {
 	case err == nil:
@@ -411,34 +400,6 @@ func (h *Handlers) deleteMember(w http.ResponseWriter, r *http.Request) {
 	default:
 		h.internalError(w, r, err)
 	}
-}
-
-// memberTarget 은 user_id 나 이메일로 가리킨 팀원의 한도 대상 id 다. 팀원이 아니면 빈 문자열이다
-func (h *Handlers) memberTarget(ctx context.Context, teamID string, userID, email *string) (string, error) {
-	members, err := h.teams.Members(ctx, []string{teamID})
-	if err != nil {
-		return "", err
-	}
-	id, found := rosterUser(members[teamID], derefOr(userID, ""), derefOr(email, ""))
-	if !found {
-		return "", nil
-	}
-	return limits.MemberTarget(teamID, id), nil
-}
-
-// memberTargetsOfTeams 는 팀들의 모든 팀원 한도 대상 id 다
-func (h *Handlers) memberTargetsOfTeams(ctx context.Context, teamIDs []string) ([]string, error) {
-	members, err := h.teams.Members(ctx, teamIDs)
-	if err != nil {
-		return nil, err
-	}
-	var targets []string
-	for teamID, roster := range members {
-		for _, m := range roster {
-			targets = append(targets, limits.MemberTarget(teamID, m.UserID))
-		}
-	}
-	return targets, nil
 }
 
 // updateMember 는 litellm 처럼 저장 결과가 아니라 요청 값을 되돌려 준다. 팀원 한도는 limits 에 저장한다
