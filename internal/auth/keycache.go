@@ -1,8 +1,6 @@
 package auth
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"slices"
 	"sync"
 	"time"
@@ -11,10 +9,7 @@ import (
 )
 
 // hashKey 는 저장·조회에 쓰는 키 해시다. 원문은 저장하지 않는다(설계 6장). litellm 의 hash_token 과 같은 sha256 hex 다
-func hashKey(key string) string {
-	sum := sha256.Sum256([]byte(key))
-	return hex.EncodeToString(sum[:])
-}
+func hashKey(key string) string { return sha256Hex(key) }
 
 // TokenOf 는 관리 API 가 받은 키 값을 저장 해시로 바꾼다. litellm hash_token_if_needed 처럼
 // sk- 로 시작하면 원문으로 보고 해시하고, 아니면 이미 해시로 본다(대시보드는 해시를 보낸다)

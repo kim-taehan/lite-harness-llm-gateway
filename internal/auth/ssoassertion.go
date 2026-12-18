@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 
@@ -26,6 +27,11 @@ type ssoAssertion struct {
 	IDToken      string `json:"id_token,omitempty"`
 	RefreshToken string `json:"refresh_token"`
 }
+
+// String 과 LogValue 는 토큰을 드러내지 않는다
+func (ssoAssertion) String() string { return "ssoAssertion(****)" }
+
+func (a ssoAssertion) LogValue() slog.Value { return slog.StringValue(a.String()) }
 
 // ssoAssertions 는 sso_identity_assertion 표다
 type ssoAssertions struct {

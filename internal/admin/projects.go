@@ -146,7 +146,7 @@ func (h *directoryHandlers) newProject(w http.ResponseWriter, r *http.Request) {
 	err := h.db.InTx(r.Context(), func(ctx context.Context) error {
 		var err error
 		created, err = h.projects.Create(ctx, auth.NewProject{ProjectAlias: req.ProjectAlias.Value, Description: req.Description.Value, TeamID: *req.TeamID,
-			Models: req.Models.Or(nil), Metadata: req.Metadata.Or(nil), Blocked: req.Blocked.Value != nil && *req.Blocked.Value, CreatedBy: principal(ctx).UserID})
+			Models: req.Models.Or(nil), Metadata: req.Metadata.Or(nil), Blocked: derefBool(req.Blocked.Value), CreatedBy: principal(ctx).UserID})
 		if err != nil {
 			return err
 		}

@@ -122,6 +122,11 @@ type oidcTokens struct {
 	ExpiresIn    int    `json:"expires_in"`
 }
 
+// String 과 LogValue 는 토큰을 드러내지 않는다. 실수로 로그에 찍혀도 IdP 토큰이 새지 않게 한다
+func (oidcTokens) String() string { return "oidcTokens(****)" }
+
+func (t oidcTokens) LogValue() slog.Value { return slog.StringValue(t.String()) }
+
 // exchange 는 코드를 토큰으로 바꾸고 userinfo 를 읽는다. 토큰은 SSO 로그인 토큰 보관(ssoassertion.go)이 쓴다
 func (o *oidcClient) exchange(ctx context.Context, code, verifier string) (oidcClaims, oidcTokens, error) {
 	tokens, err := o.requestToken(ctx, url.Values{"grant_type": {"authorization_code"}, "code": {code}, "code_verifier": {verifier}, "redirect_uri": {o.redirectURI()}})
@@ -156,7 +161,10 @@ func (o *oidcClient) requestToken(ctx context.Context, form url.Values) (oidcTok
 		return oidcTokens{}, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return oidcTokens{}, fmt.Errorf("토큰 응답 읽기: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		// litellm: "Token exchange failed: <status> - <본문 500자>"
 		return oidcTokens{}, &tokenExchangeError{fmt.Sprintf("Token exchange failed: %d - %s", resp.StatusCode, truncate(string(body), 500))}

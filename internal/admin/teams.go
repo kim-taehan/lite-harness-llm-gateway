@@ -92,7 +92,7 @@ func (h *Handlers) createTeam(w http.ResponseWriter, r *http.Request) {
 	}
 	caller := principal(r.Context())
 	input := auth.NewTeam{TeamID: req.TeamID, TeamAlias: req.TeamAlias, Models: req.Models, Metadata: req.Metadata,
-		Blocked: req.Blocked != nil && *req.Blocked, Members: refs, OrganizationID: nonEmpty(req.OrganizationID)}
+		Blocked: derefBool(req.Blocked), Members: refs, OrganizationID: nonEmpty(req.OrganizationID)}
 	if input.OrganizationID != nil {
 		if msg, err := h.directory.organizationCapError(r.Context(), *input.OrganizationID, req.Models, req.MaxBudget.Value, req.TPMLimit.Value, req.RPMLimit.Value); err != nil {
 			h.internalError(w, r, err)
