@@ -260,7 +260,7 @@ func (k *Keys) Update(ctx context.Context, token string, patch KeyPatch) (Key, e
 		return nil
 	})
 	if err == nil {
-		k.cache.forget(token)
+		k.db.AfterCommit(ctx, func() { k.cache.forget(token) })
 	}
 	return updated, err
 }
@@ -274,7 +274,7 @@ func (k *Keys) Delete(ctx context.Context, tokens []string, deletedBy string) ([
 		return err
 	})
 	if err == nil {
-		k.cache.forget(deleted...)
+		k.db.AfterCommit(ctx, func() { k.cache.forget(deleted...) })
 	}
 	return deleted, err
 }
@@ -320,7 +320,7 @@ func (k *Keys) Regenerate(ctx context.Context, token string, newKey *string, by 
 		return k.keepOldHash(ctx, token, regenerated.Token, graceUntil)
 	})
 	if err == nil {
-		k.cache.forget(token)
+		k.db.AfterCommit(ctx, func() { k.cache.forget(token) })
 	}
 	return plain, regenerated, err
 }

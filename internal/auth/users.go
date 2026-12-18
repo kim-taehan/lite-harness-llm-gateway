@@ -151,7 +151,7 @@ func (u *Users) Update(ctx context.Context, userID string, patch UserPatch) (Use
 	})
 	if err == nil && (patch.UserRole.Set || patch.DisabledAt.Set) {
 		// 키의 역할·정지는 소유자 사용자 행에서 온다. 바뀌면 그 사용자 키 캐시를 지운다
-		u.cache.forgetUser(userID)
+		u.db.AfterCommit(ctx, func() { u.cache.forgetUser(userID) })
 	}
 	return updated, err
 }
@@ -182,7 +182,7 @@ func (u *Users) Delete(ctx context.Context, userIDs []string) (int64, error) {
 		return err
 	})
 	if err == nil {
-		u.cache.forgetUser(userIDs...)
+		u.db.AfterCommit(ctx, func() { u.cache.forgetUser(userIDs...) })
 	}
 	return deleted, err
 }
@@ -364,7 +364,7 @@ func (u *Users) ensureProxyAdmin(ctx context.Context, userID string) (User, erro
 		ON CONFLICT (user_id) DO UPDATE SET user_role = excluded.user_role, updated_at = now()
 		RETURNING `+userColumns, userID, core.RoleProxyAdmin)
 	if err == nil {
-		u.cache.forgetUser(userID) // 역할이 바뀌었을 수 있다
+		u.db.AfterCommit(ctx, func() { u.cache.forgetUser(userID) }) // 역할이 바뀌었을 수 있다
 	}
 	return user, err
 }

@@ -152,7 +152,7 @@ func (s *Projects) Update(ctx context.Context, id string, patch ProjectPatch) (P
 		return err
 	})
 	if err == nil && (patch.Blocked.Set || patch.Models.Set) {
-		s.cache.forgetProject(id)
+		s.db.AfterCommit(ctx, func() { s.cache.forgetProject(id) })
 	}
 	return updated, err
 }

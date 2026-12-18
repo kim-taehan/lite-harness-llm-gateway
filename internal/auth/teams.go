@@ -173,7 +173,7 @@ func (t *Teams) Update(ctx context.Context, teamID string, patch TeamPatch) (Tea
 	err = core.NotFoundAs(err, ErrTeamNotFound)
 	if err == nil && (patch.Blocked.Set || patch.Models.Set || patch.OrganizationID.Set || patch.Metadata.Set) {
 		// 막힌 팀의 키는 바로 401 이어야 하고(litellm 도 차단 직후 캐시를 지운다), 팀 허용 모델·조직·가드레일 설정도 키 검증에 쓰인다
-		t.cache.forgetTeam(teamID)
+		t.db.AfterCommit(ctx, func() { t.cache.forgetTeam(teamID) })
 	}
 	return team, err
 }
@@ -196,7 +196,7 @@ func (t *Teams) Delete(ctx context.Context, teamIDs []string, deletedBy string) 
 		return err
 	})
 	if err == nil {
-		t.cache.forgetTeam(teamIDs...)
+		t.db.AfterCommit(ctx, func() { t.cache.forgetTeam(teamIDs...) })
 	}
 	return err
 }
@@ -262,7 +262,7 @@ func (t *Teams) RemoveMember(ctx context.Context, teamID string, userID, userEma
 		return err
 	})
 	if err == nil {
-		t.cache.forget(removedKeys...)
+		t.db.AfterCommit(ctx, func() { t.cache.forget(removedKeys...) })
 	}
 	return team, err
 }
