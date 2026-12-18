@@ -12,5 +12,6 @@ echo "== 취약점 (govulncheck)"; GOFLAGS=-mod=mod go run golang.org/x/vuln/cmd
 echo "== 다른 운영체제용 vet"
 GOOS=linux GOARCH=amd64 go vet ./... && GOOS=linux GOARCH=arm64 go vet ./...
 echo "== 재현 가능한 빌드"; ./build.sh check > /dev/null && echo "같은 소스를 두 번 빌드해 sha256 이 모두 같다"
-echo "== 하네스 훅 테스트"; python3 .claude/hooks/test_guard_edit.py 2>&1 | tail -1
+# sh 에는 pipefail 이 없어 `| tail` 로 이으면 tail 의 종료 코드가 남는다. 출력을 받아 두고 실패를 따로 본다
+echo "== 하네스 훅 테스트"; hook_out=$(python3 .claude/hooks/test_guard_edit.py 2>&1) || { echo "$hook_out"; exit 1; }; echo "$hook_out" | tail -1
 echo "점검 통과 ($(go version))"
