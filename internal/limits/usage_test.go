@@ -3,6 +3,7 @@ package limits
 import (
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,45 @@ func TestUsageRecorder_RecordAfterCloseIsDroppedNotPanic(t *testing.T) {
 	u.Record(UsageEvent{RequestID: "late"})
 	if u.Dropped() != 1 {
 		t.Errorf("버린 수 = %d", u.Dropped())
+	}
+}
+
+// 요청이 적는 값(세션 id·태그·본문)에 Postgres 가 받지 않는 NUL·잘못된 UTF-8 이 있어도 그 요청과 같은 배치의 다른 기록이 사라지면 안 된다
+func TestUsageRecorder_UnstorableTextDoesNotDropTheBatch(t *testing.T) {
+	db, pool := dbtest.Open(t)
+	u := NewUsageRecorder(db, slog.New(slog.NewTextHandler(io.Discard, nil)), UsageOptions{BatchSize: 10, FlushInterval: time.Hour, QueueCapacity: 10})
+	go u.Run(t.Context())
+	base := UsageEvent{CreatedAt: time.Now(), KeyToken: "k1", Model: "m1", Cost: 1, Status: "success", HTTPStatus: 200}
+	poisoned, normal := base, base
+	poisoned.RequestID, poisoned.SessionID, poisoned.Tags = "poisoned", "ses\x00sion", []string{"bad\xfftag"}
+	poisoned.Body = &RequestBody{Messages: []byte(`[{"content":"a\u0000b"}]`)}
+	normal.RequestID = "normal"
+	// 고치지 않는 칸에 들어간 값이라 DB 가 거절한다. 반으로 나눠 다시 써서 이 행만 버린다
+	rejected := base
+	rejected.RequestID, rejected.ErrorCode, rejected.Cost = "rejected", "bad\x00code", 0
+	u.Record(poisoned)
+	u.Record(rejected)
+	u.Record(normal)
+	u.Close() // 한 배치로 쓴다
+
+	var logged []string
+	rows, err := pool.Query(t.Context(), "SELECT request_id FROM request_log ORDER BY request_id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		logged = append(logged, id)
+	}
+	if strings.Join(logged, ",") != "normal,poisoned" {
+		t.Errorf("기록 = %v(기대 normal,poisoned) %v", logged, rows.Err())
+	}
+	var spend float64
+	if err := pool.QueryRow(t.Context(), "SELECT spend FROM limit_policy WHERE scope = 'key' AND target_id = 'k1'").Scan(&spend); err != nil || spend != 2 {
+		t.Errorf("키 사용액 %v(기대 2) %v", spend, err)
 	}
 }
 
