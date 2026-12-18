@@ -154,6 +154,10 @@ func (v *jwtVerifier) checkClaims(payload map[string]any) error {
 	if !audienceContains(payload["aud"], v.cfg.Audience) {
 		return invalidJWT("대상(aud)")
 	}
+	// Keycloak 은 토큰 종류를 typ 에 적는다. 대상을 SSO 클라이언트와 같게 두면 ID 토큰(typ=ID)도 대상이 맞으므로 access token 만 받는다
+	if typ, present := payload["typ"]; present && typ != "Bearer" {
+		return invalidJWT("토큰 종류(typ)")
+	}
 	now := v.now()
 	exp, ok := numericDate(payload["exp"])
 	if !ok {

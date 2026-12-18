@@ -33,7 +33,24 @@ type ssoAssertions struct {
 	box *SecretBox
 	// 갱신을 한 줄로 세운다. refresh_token 을 돌려 쓰는 IdP 는 같은 토큰을 두 번 쓰면 재사용 공격으로 보고 세션을 끊는다(litellm 도 사용자별로 하나씩만 보낸다).
 	// 앱이 expires_in 동안 토큰을 들고 쓰므로 갱신은 드물다
-	refreshMu sync.Mutex
+	// 잠금은 사용자별이다. 하나로 두면 한 사용자의 IdP 호출이 느릴 때 모든 사용자가 줄을 선다. 맵은 사용자 수만큼만 자란다
+	refreshMu    sync.Mutex
+	refreshLocks map[string]*sync.Mutex
+}
+
+// refreshLock 은 그 사용자의 갱신 잠금이다
+func (s *ssoAssertions) refreshLock(userID string) *sync.Mutex {
+	s.refreshMu.Lock()
+	defer s.refreshMu.Unlock()
+	if s.refreshLocks == nil {
+		s.refreshLocks = map[string]*sync.Mutex{}
+	}
+	lock, ok := s.refreshLocks[userID]
+	if !ok {
+		lock = &sync.Mutex{}
+		s.refreshLocks[userID] = lock
+	}
+	return lock
 }
 
 // save 는 로그인 때 받은 토큰을 덮어 쓴다. refresh_token 이 없으면 나중에 새 access token 을 받을 수 없으니 저장하지 않는다
@@ -76,8 +93,9 @@ func (s *ssoAssertions) load(ctx context.Context, userID string) (ssoAssertion, 
 
 // freshAccessToken 은 저장한 refresh_token 으로 새 access token 을 받는다. IdP 가 refresh_token 을 새로 주면 그것으로 바꿔 둔다
 func (s *ssoAssertions) freshAccessToken(ctx context.Context, oidc *oidcClient, userID string) (oidcTokens, error) {
-	s.refreshMu.Lock()
-	defer s.refreshMu.Unlock()
+	lock := s.refreshLock(userID)
+	lock.Lock()
+	defer lock.Unlock()
 	stored, err := s.load(ctx, userID)
 	if err != nil {
 		return oidcTokens{}, err

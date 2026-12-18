@@ -200,6 +200,7 @@ func TestJWT_RejectsForgedAndMisaddressedTokens(t *testing.T) {
 		"crit 헤더":         signRS256(t, good, map[string]any{"alg": "RS256", "kid": "k1", "crit": []string{"x"}}, validPayload(now, nil)),
 		"모르는 kid":         signRS256(t, good, map[string]any{"alg": "RS256", "kid": "nope"}, validPayload(now, nil)),
 		"형식이 아님":          "eyJhbGciOiJSUzI1NiJ9.only-two",
+		"ID 토큰(typ=ID)":   signRS256(t, good, hdr, validPayload(now, map[string]any{"typ": "ID"})),
 	}
 	for name, token := range cases {
 		if _, err := v.verify(t.Context(), token); !errors.Is(err, errJWTInvalid) {
@@ -208,6 +209,9 @@ func TestJWT_RejectsForgedAndMisaddressedTokens(t *testing.T) {
 	}
 	if _, err := v.verify(t.Context(), valid); err != nil {
 		t.Fatalf("정상 토큰이 거절됐다: %v", err)
+	}
+	if _, err := v.verify(t.Context(), signRS256(t, good, hdr, validPayload(now, map[string]any{"typ": "Bearer"}))); err != nil {
+		t.Errorf("Keycloak access token(typ=Bearer)이 거절됐다: %v", err)
 	}
 }
 
