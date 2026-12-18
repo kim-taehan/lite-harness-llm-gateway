@@ -50,7 +50,7 @@ func (h *directoryHandlers) newCustomer(w http.ResponseWriter, r *http.Request) 
 	var created limits.Customer
 	err := h.db.InTx(r.Context(), func(ctx context.Context) error {
 		var err error
-		if created, err = h.customers.Create(ctx, *req.UserID, req.Alias.Value, req.Blocked.Value != nil && *req.Blocked.Value); err != nil {
+		if created, err = h.customers.Create(ctx, *req.UserID, req.Alias.Value, derefBool(req.Blocked.Value)); err != nil {
 			return err
 		}
 		_, err = h.limits.Apply(ctx, limits.ScopeEndUser, created.UserID, req.patch())

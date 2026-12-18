@@ -64,21 +64,14 @@ func (n *spendNode) sorted() []string {
 func buildSpendTree(rows []limits.SpendRow) *spendNode {
 	root := &spendNode{}
 	for _, r := range rows {
-		team := root.child(deref(r.TeamID))
-		user := team.child(deref(r.UserID))
+		team := root.child(derefOr(r.TeamID, ""))
+		user := team.child(derefOr(r.UserID, ""))
 		model := user.child(r.Model)
 		for _, n := range []*spendNode{root, team, user, model} {
 			n.add(r)
 		}
 	}
 	return root
-}
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }
 
 func orNull(id string) any {

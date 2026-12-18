@@ -55,7 +55,7 @@ func keyRow(k auth.Key, p limits.Policy) row {
 // keyStatus 는 litellm /key/info 의 status 다: blocked → revoked, 만료 → expired, 나머지 active
 func keyStatus(k auth.Key, now time.Time) string {
 	switch {
-	case k.Blocked != nil && *k.Blocked:
+	case derefBool(k.Blocked):
 		return "revoked"
 	case k.Expires != nil && k.Expires.Before(now):
 		return "expired"
