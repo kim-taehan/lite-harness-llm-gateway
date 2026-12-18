@@ -1,16 +1,21 @@
 package limits
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"llm-gateway/internal/core"
 )
@@ -48,7 +53,7 @@ func (e UsageEvent) subject() Subject {
 		EndUserID: e.EndUserID, Tags: e.Tags, Model: e.Model}
 }
 
-// UsageOptions 는 배치 설정이다(설계 11.1 GATEWAY_USAGE_*)
+// UsageOptions 는 배치 설정이다(설계 11.1 고정값)
 type UsageOptions struct {
 	BatchSize     int
 	FlushInterval time.Duration
@@ -101,9 +106,7 @@ func (u *UsageRecorder) Run(ctx context.Context) {
 		if len(batch) == 0 {
 			return
 		}
-		if err := u.write(ctx, batch); err != nil {
-			u.logger.Error("사용량 배치 쓰기 실패", "count", len(batch), "err", err)
-		}
+		u.store(ctx, batch)
 		batch = batch[:0]
 	}
 	for {
@@ -140,9 +143,27 @@ func (u *UsageRecorder) Close() {
 	<-u.done
 }
 
+// store 는 배치를 쓴다. DB 가 배치를 거절하면(값 오류·교착) 반으로 나눠 다시 써서 거절된 행만 버린다.
+// 한 요청의 값 때문에 같은 배치에 든 다른 요청의 사용액까지 사라지면 예산 검사가 느슨해지기 때문이다.
+// 연결 오류 등 DB 가 답하지 못한 실패는 나눠도 같으므로 나누지 않는다
+func (u *UsageRecorder) store(ctx context.Context, batch []UsageEvent) {
+	err := u.write(ctx, batch)
+	var rejected *pgconn.PgError
+	switch {
+	case err == nil:
+	case len(batch) > 1 && errors.As(err, &rejected):
+		half := len(batch) / 2
+		u.store(ctx, batch[:half])
+		u.store(ctx, batch[half:])
+	default:
+		u.logger.Error("사용량 배치 쓰기 실패", "count", len(batch), "err", err)
+	}
+}
+
 // write 는 request_log 를 넣고 키·팀·사용자 spend 를 더한다. 한 트랜잭션이다.
 // spend 는 spend = spend + ? 로 더해 여러 인스턴스가 같은 행을 갱신해도 맞는다(설계 7장)
 func (u *UsageRecorder) write(ctx context.Context, batch []UsageEvent) error {
+	batch = storable(batch)
 	return u.db.InTx(ctx, func(ctx context.Context) error {
 		tx, ok := u.db.Q(ctx).(pgx.Tx)
 		if !ok {
@@ -238,6 +259,35 @@ func bodyRows(batch []UsageEvent) [][]any {
 		rows = append(rows, []any{e.RequestID, jsonOrEmpty(e.Body.Messages), jsonOrEmpty(e.Body.Response), jsonOrEmpty(e.Body.ProxyServerRequest)})
 	}
 	return rows
+}
+
+// storable 은 요청이 적는 값을 Postgres 가 받는 모양으로 고친 사본이다. text 칸은 NUL·잘못된 UTF-8 을, jsonb 칸은 \u0000 을 거절한다
+func storable(batch []UsageEvent) []UsageEvent {
+	out := make([]UsageEvent, len(batch))
+	for i, e := range batch {
+		e.SessionID, e.EndUserID, e.Model = pgText(e.SessionID), pgText(e.EndUserID), pgText(e.Model)
+		if e.Tags != nil {
+			tags := make([]string, len(e.Tags))
+			for j, tag := range e.Tags {
+				tags[j] = pgText(tag)
+			}
+			e.Tags = tags
+		}
+		if e.Body != nil {
+			e.Body = &RequestBody{Messages: pgJSON(e.Body.Messages), Response: pgJSON(e.Body.Response), ProxyServerRequest: pgJSON(e.Body.ProxyServerRequest)}
+		}
+		out[i] = e
+	}
+	return out
+}
+
+func pgText(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
+}
+
+// pgJSON 은 JSON 문자열 안의 \u0000 을 바꾼다. \\u0000(역슬래시 글자 뒤 u0000)도 바뀌지만 여전히 올바른 JSON 이고 기록용이라 괜찮다
+func pgJSON(raw json.RawMessage) json.RawMessage {
+	return bytes.ReplaceAll(raw, []byte(`\u0000`), []byte(`\ufffd`))
 }
 
 func jsonOrEmpty(raw []byte) string {
