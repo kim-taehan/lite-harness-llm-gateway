@@ -162,13 +162,22 @@ func (a *IPAllowlist) parseStored(list []string) []netip.Prefix {
 	return prefixes
 }
 
-// loadEntries 는 DB 의 목록을 대역으로 읽는다(캐시가 부른다)
+// errNoValidIPEntry 는 저장된 항목이 있는데 하나도 읽을 수 없다는 뜻이다
+var errNoValidIPEntry = errors.New("IP 허용 목록에 읽을 수 있는 항목이 없다")
+
+// loadEntries 는 DB 의 목록을 대역으로 읽는다(캐시가 부른다).
+// 항목이 모두 잘못됐으면 오류다. 빈 목록은 모두 허용이라, 읽지 못한 목록이 허용 목록을 통째로 풀면 안 된다
 func (a *IPAllowlist) loadEntries(ctx context.Context) ([]netip.Prefix, error) {
 	current, err := a.settings.Get(ctx, ipAllowlistSetting)
 	if err != nil {
 		return nil, err
 	}
-	return a.parseStored(storedEntries(current)), nil
+	stored := storedEntries(current)
+	parsed := a.parseStored(stored)
+	if len(stored) > 0 && len(parsed) == 0 {
+		return nil, errNoValidIPEntry
+	}
+	return parsed, nil
 }
 
 // isHealthProbe 는 앞단 프로브가 목록 밖 주소에서 부르는 헬스 체크다. 늘 열어 둔다
