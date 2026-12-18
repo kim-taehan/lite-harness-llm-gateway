@@ -144,3 +144,22 @@ func TestSSOIdPToken_OffByDefaultAndNothingStored(t *testing.T) {
 		t.Errorf("꺼져 있는데 저장했다: %d (%v)", stored, err)
 	}
 }
+
+func TestSSOIdPToken_RefusedToPasswordLoginKeyOfSSOUser(t *testing.T) {
+	idp := newFakeIdP(t)
+	h, _, _ := testGatewayWith(t, nil, func(cfg *Config) {
+		cfg.Login = auth.LoginMethods{SSO: true, Password: true}
+		cfg.SSO = auth.OIDCConfig{Issuer: idp.URL, ClientID: "gateway", PublicURL: "http://gw.test"}
+		cfg.KeepIDPToken = true
+	})
+	b, api := browser{t: t, h: h}, apiClient{t: t, h: h}
+	webSSOLoginKey(t, b) // SSO 로그인으로 IdP 토큰이 보관돼 있다
+
+	// 관리자가 SSO 사용자의 비밀번호를 정해 데스크탑으로 들어와도 그 사람의 IdP 토큰은 받지 못한다
+	api.ok("POST", "/user/update", map[string]any{"user_id": "kim@corp.local", "password": "Admin-set-2026"})
+	changeOwnPassword(t, b, "kim@corp.local", "Admin-set-2026", "Kim-own-pass-1")
+	desktop := map[string]string{"Authorization": "Bearer " + cliPasswordLoginKey(t, b, "kim@corp.local", "Kim-own-pass-1")}
+	if rec := b.do("POST", "/gateway/sso/idp_token", nil, desktop); rec.Code != 403 {
+		t.Errorf("비밀번호 로그인 데스크탑 키: %d %s", rec.Code, rec.Body.String())
+	}
+}

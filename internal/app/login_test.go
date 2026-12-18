@@ -75,7 +75,8 @@ func TestCLILogin_PasswordFlowIssuesWorkingLoginKey(t *testing.T) {
 	api.ok("POST", "/team/new", map[string]any{"team_id": "t1", "models": []string{"m1"}})
 	api.ok("POST", "/user/new", map[string]any{"user_id": "kim", "user_email": "kim@corp.local", "user_role": "internal_user"})
 	api.ok("POST", "/team/member_add", map[string]any{"team_id": "t1", "member": map[string]any{"user_id": "kim", "role": "user"}})
-	api.ok("POST", "/user/update", map[string]any{"user_id": "kim", "password": "S3cret-pass-2026"})
+	api.ok("POST", "/user/update", map[string]any{"user_id": "kim", "password": "Admin-set-2026"})
+	changeOwnPassword(t, b, "kim", "Admin-set-2026", "S3cret-pass-2026")
 
 	start := jsonOf(t, b.do("POST", "/sso/cli/start", nil, nil))
 	loginID, secret, code := start["login_id"].(string), start["poll_secret"].(string), start["user_code"].(string)
@@ -142,6 +143,71 @@ func TestCLILogin_PasswordFlowIssuesWorkingLoginKey(t *testing.T) {
 	api.ok("POST", "/team/member_delete", map[string]any{"team_id": "t1", "user_id": "kim"})
 	if rec := b.do("GET", "/v2/user/info", nil, auth); rec.Code != 403 {
 		t.Errorf("팀에서 빠진 뒤: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// changeOwnPassword 는 관리자가 정한 비밀번호로 대시보드에 들어가 본인 비밀번호로 바꾼다(재설정 강제를 푼다)
+func changeOwnPassword(t *testing.T, b browser, username, adminSet, own string) {
+	t.Helper()
+	_, _, cookie := dashboardLogin(t, b, username, adminSet)
+	session := map[string]string{"Authorization": "Bearer " + uiClaims(t, cookie)["key"].(string)}
+	body := `{"current_password":` + jsonString(adminSet) + `,"new_password":` + jsonString(own) + `}`
+	if rec := b.doJSON("POST", "/user/password/change", body, session); rec.Code != 200 {
+		t.Fatalf("비밀번호 변경: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// cliPasswordLoginKey 는 아이디·비밀번호로 데스크탑 로그인을 끝내고 받은 로그인 키다. 팀이 둘 이상이면 쓰지 않는다
+func cliPasswordLoginKey(t *testing.T, b browser, username, password string) string {
+	t.Helper()
+	start := jsonOf(t, b.do("POST", "/sso/cli/start", nil, nil))
+	loginID, secret, code := start["login_id"].(string), start["poll_secret"].(string), start["user_code"].(string)
+	confirm := b.do("POST", "/sso/cli/password/"+loginID, url.Values{"username": {username}, "password": {password}}, nil)
+	if confirm.Code != 200 {
+		t.Fatalf("데스크탑 로그인: %d %s", confirm.Code, confirm.Body.String())
+	}
+	b.do("POST", path(t, formAction.FindStringSubmatch(confirm.Body.String())[1]),
+		url.Values{"user_code": {code}, "browser_complete_token": {hiddenTok.FindStringSubmatch(confirm.Body.String())[1]}}, nil)
+	ready := jsonOf(t, b.do("GET", "/sso/cli/poll/"+loginID, nil, map[string]string{"x-litellm-cli-poll-secret": secret}))
+	key, _ := ready["key"].(string)
+	if key == "" {
+		t.Fatalf("poll = %v", ready)
+	}
+	return key
+}
+
+func TestCLILogin_AdminSetPasswordMustBeChangedBeforeDesktopKeyWorks(t *testing.T) {
+	api := newAPI(t)
+	b := browser{t: t, h: api.h}
+	api.ok("POST", "/user/new", map[string]any{"user_id": "kim"})
+	api.ok("POST", "/user/update", map[string]any{"user_id": "kim", "password": "Admin-set-2026"})
+
+	auth := map[string]string{"Authorization": "Bearer " + cliPasswordLoginKey(t, b, "kim", "Admin-set-2026")}
+	if rec := b.do("GET", "/v2/user/info", nil, auth); rec.Code != 403 || !strings.Contains(rec.Body.String(), "/ui/change-password") {
+		t.Errorf("관리자가 정한 비밀번호로 받은 데스크탑 키 = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCLILogin_PasswordChangeRevokesDesktopKeyButDashboardLogoutDoesNot(t *testing.T) {
+	api := newAPI(t)
+	b := browser{t: t, h: api.h}
+	api.ok("POST", "/user/new", map[string]any{"user_id": "kim"})
+	api.ok("POST", "/user/update", map[string]any{"user_id": "kim", "password": "Admin-set-2026"})
+	changeOwnPassword(t, b, "kim", "Admin-set-2026", "Kim-own-pass-1")
+	auth := map[string]string{"Authorization": "Bearer " + cliPasswordLoginKey(t, b, "kim", "Kim-own-pass-1")}
+
+	// 대시보드 로그아웃은 대시보드 세션만 끊는다
+	_, _, cookie := dashboardLogin(t, b, "kim", "Kim-own-pass-1")
+	if rec := b.do("POST", "/session/logout", nil, map[string]string{"Authorization": "Bearer " + uiClaims(t, cookie)["key"].(string)}); rec.Code != 200 {
+		t.Fatalf("로그아웃: %d", rec.Code)
+	}
+	if rec := b.do("GET", "/v2/user/info", nil, auth); rec.Code != 200 {
+		t.Errorf("대시보드 로그아웃 뒤 데스크탑 키 = %d %s", rec.Code, rec.Body.String())
+	}
+	// 비밀번호가 바뀌면 그 전에 받은 데스크탑 키는 끊긴다
+	api.ok("POST", "/user/update", map[string]any{"user_id": "kim", "password": "Admin-reset-2026"})
+	if rec := b.do("GET", "/v2/user/info", nil, auth); rec.Code != 401 || !strings.Contains(rec.Body.String(), "Expired Key") {
+		t.Errorf("비밀번호를 바꾼 뒤 데스크탑 키 = %d %s", rec.Code, rec.Body.String())
 	}
 }
 

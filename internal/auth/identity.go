@@ -43,6 +43,8 @@ type User struct {
 	SSOUserID *string
 	// 이 시각보다 먼저 발급된 대시보드 세션 키는 거부한다(로그아웃)
 	UISessionsRevokedAt *time.Time
+	// 이 시각보다 먼저 발급된 로그인 키는 데스크탑 키까지 모두 거부한다(비밀번호 변경)
+	PasswordChangedAt *time.Time
 	// 관리자가 비밀번호를 정했으면 참이다. 대시보드 비밀번호 세션은 비밀번호를 바꿀 때까지 세 경로만 부른다
 	PasswordResetRequired bool
 	// 관리자가 계정을 정지한 시각. 있으면 어느 인증 길로 와도 막는다(SEC-05)
