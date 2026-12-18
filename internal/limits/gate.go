@@ -48,8 +48,10 @@ type Permit struct {
 	daily   map[target]bool // TPD 한도가 있는 대상(응답 뒤 토큰을 더할 곳)
 	// modelTPM 은 모델별 TPM 이 걸린 카운터 키다(응답 뒤 토큰을 더할 곳)
 	modelTPM []string
-	headers  map[string]string
-	key      Policy // 검사 때 읽은 키의 한도·사용액(litellm x-litellm-key-* 헤더)
+	// requestCounters 는 검사 중 1 올린 RPM 카운터 키다. 뒤 대상에서 막히면 되돌린다
+	requestCounters []string
+	headers         map[string]string
+	key             Policy // 검사 때 읽은 키의 한도·사용액(litellm x-litellm-key-* 헤더)
 }
 
 // Key 는 검사 때 읽은 키의 한도와 사용액이다. 가상 키가 아니거나 한도 행이 없으면 빈 값이다
@@ -145,9 +147,19 @@ func (g *Gate) Admit(ctx context.Context, s Subject) (*Permit, error) {
 	permit := &Permit{gate: g, subject: s, limited: map[target]bool{}, daily: map[target]bool{}, key: policies[target{ScopeKey, s.KeyToken}]}
 	if err := g.admitTargets(ctx, permit, wanted, policies, models, s.Model); err != nil {
 		permit.Release() // 앞 대상에서 잡은 동시성 슬롯을 돌려준다
+		permit.undoRequestCounts(ctx)
 		return nil, err
 	}
 	return permit, nil
+}
+
+// undoRequestCounts 는 막힌 요청이 앞 대상에서 올린 RPM 을 되돌린다. 안 되돌리면 막힌 요청이 키 한도를 계속 갉아먹는다.
+// litellm v3 은 Lua 한 번으로 전부 올리거나 하나도 안 올리지만, 여기서는 올린 뒤 빼서 맞춘다. 그 사이 잠깐 1 많게 보일 수 있다
+func (p *Permit) undoRequestCounts(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
+	for _, key := range p.requestCounters {
+		p.gate.counters.Add(ctx, key, -1, time.Minute)
+	}
 }
 
 // checkEndUser 는 요청이 밝힌 고객이 막혔는지다
@@ -219,10 +231,12 @@ func (g *Gate) admitTarget(ctx context.Context, permit *Permit, t target, p Poli
 		}
 	}
 	if p.RPMLimit != nil {
-		used, ok := g.counters.IncrementIfBelow(ctx, counterKey("rpm", scope, id), 1, *p.RPMLimit, time.Minute)
+		key := counterKey("rpm", scope, id)
+		used, ok := g.counters.IncrementIfBelow(ctx, key, 1, *p.RPMLimit, time.Minute)
 		if !ok {
 			return g.rateLimited(scope, id, "requests", *p.RPMLimit)
 		}
+		permit.requestCounters = append(permit.requestCounters, key)
 		permit.report(scope, "requests", *p.RPMLimit, used)
 	}
 	if p.MaxParallelRequests != nil {
@@ -247,9 +261,11 @@ func (g *Gate) admitModel(ctx context.Context, permit *Permit, t target, model s
 		}
 	}
 	if m.RPMLimit != nil {
-		if _, ok := g.counters.IncrementIfBelow(ctx, counterKey("mrpm", t.scope, counterID), 1, *m.RPMLimit, time.Minute); !ok {
+		key := counterKey("mrpm", t.scope, counterID)
+		if _, ok := g.counters.IncrementIfBelow(ctx, key, 1, *m.RPMLimit, time.Minute); !ok {
 			return forModel(g.rateLimited(t.scope, t.id, "requests", *m.RPMLimit), model)
 		}
+		permit.requestCounters = append(permit.requestCounters, key)
 	}
 	return nil
 }
