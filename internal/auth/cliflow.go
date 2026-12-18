@@ -25,6 +25,7 @@ var loginIDPattern = regexp.MustCompile(`^cli-[A-Za-z0-9_-]{12,124}$`)
 // cliSession 은 로그인을 마친 사용자다. 폴링이 이것으로 키를 만든다
 type cliSession struct {
 	UserID string
+	Method string // uiMethodPassword 또는 uiMethodSSO
 	Teams  []teamDetail
 }
 

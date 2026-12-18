@@ -218,7 +218,7 @@ func (l *Login) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	if user, tokens, ok := l.ssoUser(w, r, verifier); ok {
 		l.keepSSOAssertion(r.Context(), user.UserID, tokens)
-		l.finishSignIn(w, r, loginID, user)
+		l.finishSignIn(w, r, loginID, user, uiMethodSSO)
 	}
 }
 
@@ -290,11 +290,11 @@ func (l *Login) passwordSignIn(w http.ResponseWriter, r *http.Request) {
 		detail(w, http.StatusInternalServerError, "Failed to sign in")
 		return
 	}
-	l.finishSignIn(w, r, loginID, user)
+	l.finishSignIn(w, r, loginID, user, uiMethodPassword)
 }
 
-// finishSignIn 은 로그인한 사용자의 팀을 세션에 담고 코드 확인 화면을 보인다(SSO·비밀번호 공통)
-func (l *Login) finishSignIn(w http.ResponseWriter, r *http.Request, loginID string, user User) {
+// finishSignIn 은 로그인한 사용자의 팀과 로그인 방식을 세션에 담고 코드 확인 화면을 보인다(SSO·비밀번호 공통)
+func (l *Login) finishSignIn(w http.ResponseWriter, r *http.Request, loginID string, user User, method string) {
 	if user.Disabled() {
 		// 비밀번호가 맞아도 정지한 계정에는 CLI 세션을 내주지 않는다(SEC-05)
 		l.record(r, "login_failed", user.UserID, map[string]any{"method": "cli", "reason": "disabled"})
@@ -309,7 +309,7 @@ func (l *Login) finishSignIn(w http.ResponseWriter, r *http.Request, loginID str
 	}
 	token := randomURLSafe(32)
 	if !l.flows.with(loginID, func(f *cliFlow) bool {
-		f.session = &cliSession{UserID: user.UserID, Teams: teams}
+		f.session = &cliSession{UserID: user.UserID, Method: method, Teams: teams}
 		f.browserTokenHash = sha256Hex(token)
 		return true
 	}) {
@@ -392,7 +392,8 @@ func (l *Login) poll(w http.ResponseWriter, r *http.Request) {
 	if !chosen {
 		return
 	}
-	key, err := l.keys.issue(loginClaims{UserID: session.UserID, TeamID: teamID, Expires: l.now().UTC().Add(loginKeyTTL)})
+	now := l.now().UTC()
+	key, err := l.keys.issue(loginClaims{UserID: session.UserID, TeamID: teamID, Expires: now.Add(loginKeyTTL), CLIMethod: session.Method, IssuedAt: now})
 	if err != nil {
 		detail(w, http.StatusInternalServerError, "Error checking session status: "+err.Error())
 		return
