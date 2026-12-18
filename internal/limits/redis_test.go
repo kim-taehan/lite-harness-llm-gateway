@@ -3,8 +3,11 @@ package limits
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
+	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -188,5 +191,86 @@ func TestOpenRedisCounters_ChecksConnectionAtStartup(t *testing.T) {
 	server.Close()
 	if _, err := OpenRedisCounters(t.Context(), "redis://"+dead, clock, logger); err == nil {
 		t.Error("닿지 않는 Redis 인데 기동이 허용됐다")
+	}
+}
+
+// 슬롯을 잡는 스크립트는 Redis 에서 실행됐는데 응답을 못 받으면(시간 초과·끊김) 게이트웨이는 실패로 보고 메모리로 넘어간다.
+// 그 슬롯을 그대로 두면 임대(동시성 10분, 진행 중 표시 1시간)가 끝날 때까지 자리를 차지하므로, 다음에 같은 키를 잡을 때 치운다
+func TestRedisCounters_SlotWhoseReplyWasLostIsFreedOnNextAcquire(t *testing.T) {
+	server := miniredis.RunT(t)
+	proxy := newReplyDroppingProxy(t, server.Addr())
+	client := redis.NewClient(&redis.Options{Addr: proxy.addr, MaxRetries: -1, DialTimeout: time.Second,
+		ReadTimeout: redisOpTimeout, WriteTimeout: redisOpTimeout})
+	t.Cleanup(func() { _ = client.Close() })
+	store := NewRedisCounters(client, func() time.Time { return contractStart }, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+
+	// 스크립트를 Redis 에 올려 둔다. 처음 보내는 EVALSHA 는 NOSCRIPT 를 받아야 EVAL 로 다시 보낸다
+	release, _, _ := store.AcquireSlot(t.Context(), "conc:k", 1, time.Hour)
+	release()
+
+	proxy.dropReplies.Store(true)
+	release, _, ok := store.AcquireSlot(t.Context(), "conc:k", 1, time.Hour)
+	if !ok {
+		t.Fatal("Redis 응답이 없으면 메모리로 이어서 잡아야 한다")
+	}
+	release()
+	if members, err := server.ZMembers("gw:slots:conc:k"); err != nil || len(members) != 1 {
+		t.Fatalf("전제: 스크립트는 Redis 에서 실행돼 슬롯이 하나 남아야 한다, 남은 것=%v err=%v", members, err)
+	}
+
+	proxy.dropReplies.Store(false)
+	release, held, ok := store.AcquireSlot(t.Context(), "conc:k", 1, time.Hour)
+	if !ok {
+		t.Fatalf("응답을 못 받은 슬롯이 남아 한도 1 인 키가 막혔다(held=%d)", held)
+	}
+	release()
+}
+
+// replyDroppingProxy 는 Redis 앞의 TCP 중계다. dropReplies 동안은 명령은 넘기고 응답은 버린다
+type replyDroppingProxy struct {
+	addr        string
+	dropReplies atomic.Bool
+}
+
+func newReplyDroppingProxy(t *testing.T, target string) *replyDroppingProxy {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	p := &replyDroppingProxy{addr: listener.Addr().String()}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			upstream, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = conn.Close()
+				continue
+			}
+			go func() { _, _ = io.Copy(upstream, conn); _ = upstream.Close() }()
+			go p.relayReplies(conn, upstream)
+		}
+	}()
+	return p
+}
+
+func (p *replyDroppingProxy) relayReplies(conn, upstream net.Conn) {
+	defer func() { _ = conn.Close() }()
+	buf := make([]byte, 4096)
+	for {
+		n, err := upstream.Read(buf)
+		if err != nil {
+			return
+		}
+		if p.dropReplies.Load() {
+			continue
+		}
+		if _, err := conn.Write(buf[:n]); err != nil {
+			return
+		}
 	}
 }

@@ -37,8 +37,9 @@ local current = redis.call('INCRBY', KEYS[1], ARGV[1])
 redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return current`)
 
-	// 만료 시각(점수)이 지난 슬롯을 먼저 지우고 센다. 만료 시각이 지금과 같으면 만료다(메모리 구현과 같다)
+	// 만료 시각(점수)이 지난 슬롯과 반납하지 못한 슬롯(ARGV[5] 부터)을 먼저 지우고 센다. 만료 시각이 지금과 같으면 만료다(메모리 구현과 같다)
 	acquireSlotScript = redis.NewScript(`
+for i = 5, #ARGV do redis.call('ZREM', KEYS[1], ARGV[i]) end
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
 local held = redis.call('ZCARD', KEYS[1])
 if held >= tonumber(ARGV[2]) then return {held, 0} end
@@ -58,6 +59,11 @@ type RedisCounters struct {
 	breaker  *breaker
 	// FailClosed 가 참이면 장애 동안 메모리로 잇지 않고 한도가 걸린 요청을 거부한다(Gate 가 Unavailable 로 묻는다). 서비스를 시작하기 전에만 정한다
 	FailClosed bool
+
+	// unreleased 는 Redis 에 남았을 수 있지만 반납하지 못한 슬롯이다(슬롯 키 → 멤버). 잡는 스크립트의 응답을 못 받았거나 반납이 실패한 경우다.
+	// 같은 키를 다음에 잡을 때 스크립트 안에서 지운다. 그대로 두면 임대가 끝날 때까지 한도를 차지한다
+	unreleasedMu sync.Mutex
+	unreleased   map[string][]any
 }
 
 // Unavailable 은 FailClosed 이고 장애로 Redis 를 건너뛰는 동안(서킷 브레이커가 열린 동안)이면 참이다.
@@ -168,8 +174,12 @@ func (r *RedisCounters) acquireSlot(ctx context.Context, key string, limit int64
 	opCtx, cancel := context.WithTimeout(ctx, redisOpTimeout)
 	defer cancel()
 	slotKey, member := "gw:slots:"+key, core.NewUUID()
-	result, err := acquireSlotScript.Run(opCtx, r.client, []string{slotKey}, r.now().UnixMilli(), limit, lease.Milliseconds(), member).Int64Slice()
+	stale := r.takeUnreleased(slotKey)
+	args := append([]any{r.now().UnixMilli(), limit, lease.Milliseconds(), member}, stale...)
+	result, err := acquireSlotScript.Run(opCtx, r.client, []string{slotKey}, args...).Int64Slice()
 	if err != nil {
+		// 스크립트가 실행됐는데 응답만 못 받았을 수 있다. 이번 슬롯과 지우지 못한 슬롯을 다음 기회로 넘긴다
+		r.rememberUnreleased(slotKey, append(stale, member)...)
 		return nil, 0, false, err
 	}
 	if result[1] != 1 {
@@ -218,10 +228,28 @@ func (r *RedisCounters) releaser(ctx context.Context, slotKey, member string) fu
 			ctx, cancel := context.WithTimeout(ctx, redisOpTimeout)
 			defer cancel()
 			if err := r.client.ZRem(ctx, slotKey, member).Err(); err != nil {
-				r.logger.Warn("동시성 슬롯 반납 실패(임대가 지나면 풀린다)", "err", err)
+				r.logger.Warn("동시성 슬롯 반납 실패(같은 키를 다음에 잡을 때 지운다)", "err", err)
+				r.rememberUnreleased(slotKey, member)
 			}
 		})
 	}
+}
+
+func (r *RedisCounters) rememberUnreleased(slotKey string, members ...any) {
+	r.unreleasedMu.Lock()
+	defer r.unreleasedMu.Unlock()
+	if r.unreleased == nil {
+		r.unreleased = map[string][]any{}
+	}
+	r.unreleased[slotKey] = append(r.unreleased[slotKey], members...)
+}
+
+func (r *RedisCounters) takeUnreleased(slotKey string) []any {
+	r.unreleasedMu.Lock()
+	defer r.unreleasedMu.Unlock()
+	members := r.unreleased[slotKey]
+	delete(r.unreleased, slotKey)
+	return members
 }
 
 // settle 은 Redis 호출의 결과를 서킷 브레이커에 알리고, 그 결과를 써도 되는지 돌려준다.
