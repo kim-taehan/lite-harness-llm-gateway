@@ -100,6 +100,21 @@ func TestIPAllowlist_FailsClosedWhenListCannotBeRead(t *testing.T) {
 	}
 }
 
+// DB 를 손으로 고쳐 항목이 모두 잘못됐으면 빈 목록(모두 허용)이 아니라 읽지 못한 것으로 본다
+func TestIPAllowlist_FailsClosedWhenEveryStoredEntryIsInvalid(t *testing.T) {
+	now := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
+	a, settings := newAllowlist(t, func() time.Time { return now })
+	if err := settings.Update(t.Context(), ipAllowlistSetting, func(fields map[string]any) error {
+		fields[ipAllowlistField] = []any{"not-an-ip"}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code := serveFrom(a, "198.51.100.7:1000", "/v1/models"); code != http.StatusServiceUnavailable {
+		t.Errorf("잘못된 항목뿐인 목록이 모두를 통과시켰다: %d", code)
+	}
+}
+
 func TestIPAllowlist_KeepsLastKnownListWhenDBFailsAfterLoading(t *testing.T) {
 	db, pool := dbtest.Open(t)
 	now := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
