@@ -50,6 +50,26 @@ func TestGate_RPMIsFixedWindowLikeLitellm(t *testing.T) {
 	}
 }
 
+// 뒤 대상(팀)의 한도에 막힌 요청은 앞 대상(키)의 RPM 도 쓰지 않는다(litellm v3 은 한 번에 전부 올리거나 하나도 안 올린다)
+func TestGate_RejectedRequestDoesNotUseEarlierTargetsRPM(t *testing.T) {
+	gate, policies, _ := newGate(t)
+	ctx := t.Context()
+	_, _ = policies.Apply(ctx, ScopeKey, "k1", Patch{RPMLimit: core.To(int64(2))})
+	_, _ = policies.Apply(ctx, ScopeTeam, "t1", Patch{RPMLimit: core.To(int64(1))})
+
+	if _, err := gate.Admit(ctx, Subject{KeyToken: "k1", TeamID: "t1"}); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 { // 팀 한도에 막힌다
+		if rejection(t, mustFail(gate.Admit(ctx, Subject{KeyToken: "k1", TeamID: "t1"}))).Status != 429 {
+			t.Fatal("팀 한도에 막혀야 한다")
+		}
+	}
+	if _, err := gate.Admit(ctx, Subject{KeyToken: "k1"}); err != nil {
+		t.Errorf("막힌 요청이 키 RPM 을 썼다: %v", err)
+	}
+}
+
 func TestGate_PermitCarriesRatelimitHeadersLikeLitellm(t *testing.T) {
 	gate, policies, _ := newGate(t)
 	ctx := t.Context()
