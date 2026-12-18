@@ -1,13 +1,20 @@
 package limits
 
 import (
+	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"llm-gateway/internal/core"
 	"llm-gateway/internal/core/dbtest"
 )
 
@@ -58,6 +65,34 @@ func TestUsageRecorder_UnstorableTextDoesNotDropTheBatch(t *testing.T) {
 	var spend float64
 	if err := pool.QueryRow(t.Context(), "SELECT spend FROM limit_policy WHERE scope = 'key' AND target_id = 'k1'").Scan(&spend); err != nil || spend != 2 {
 		t.Errorf("키 사용액 %v(기대 2) %v", spend, err)
+	}
+}
+
+// DB 가 잠깐 닿지 않아도(연결 실패) 배치를 버리지 않고 다시 쓴다. 버리면 그 사용액이 예산에 들어가지 않는다
+func TestUsageRecorder_RetriesBatchAfterTransientConnectionFailure(t *testing.T) {
+	_, pool := dbtest.Open(t)
+	cfg := pool.Config()
+	var connects atomic.Int32
+	cfg.BeforeConnect = func(context.Context, *pgx.ConnConfig) error {
+		if connects.Add(1) == 1 {
+			return errors.New("잠깐 닿지 않는 DB")
+		}
+		return nil
+	}
+	flaky, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(flaky.Close)
+	u := NewUsageRecorder(core.NewDB(flaky), slog.New(slog.NewTextHandler(io.Discard, nil)), UsageOptions{BatchSize: 10, FlushInterval: time.Hour, QueueCapacity: 10})
+	u.retryWait = time.Millisecond
+	go u.Run(t.Context())
+	u.Record(UsageEvent{RequestID: "r1", CreatedAt: time.Now(), KeyToken: "k1", Model: "m1", Cost: 1, Status: "success", HTTPStatus: 200})
+	u.Close()
+
+	var spend float64
+	if err := pool.QueryRow(t.Context(), "SELECT spend FROM limit_policy WHERE scope = 'key' AND target_id = 'k1'").Scan(&spend); err != nil || spend != 1 {
+		t.Errorf("연결이 한 번 실패한 배치의 사용액 %v(기대 1) %v", spend, err)
 	}
 }
 

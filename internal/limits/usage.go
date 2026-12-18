@@ -72,10 +72,16 @@ type UsageRecorder struct {
 	closing sync.RWMutex
 	closed  bool
 	done    chan struct{}
+	// retryWait 는 DB 가 답하지 못했을 때 처음 다시 쓰기 전까지 기다리는 시간이다. 다시 쓸 때마다 두 배로 늘린다
+	retryWait time.Duration
 }
 
+// usageWriteRetries 는 DB 가 답하지 못한 배치를 다시 쓰는 횟수다(litellm n_retry_times=3)
+const usageWriteRetries = 3
+
 func NewUsageRecorder(db *core.DB, logger *slog.Logger, opts UsageOptions) *UsageRecorder {
-	return &UsageRecorder{db: db, logger: logger, opts: opts, events: make(chan UsageEvent, opts.QueueCapacity), done: make(chan struct{})}
+	return &UsageRecorder{db: db, logger: logger, opts: opts, events: make(chan UsageEvent, opts.QueueCapacity), done: make(chan struct{}),
+		retryWait: time.Second}
 }
 
 // Record 는 채널에 넣고 바로 돌아온다. 닫힌 뒤(종료 대기를 넘긴 요청)에는 버리고 센다
@@ -145,9 +151,9 @@ func (u *UsageRecorder) Close() {
 
 // store 는 배치를 쓴다. DB 가 배치를 거절하면(값 오류·교착) 반으로 나눠 다시 써서 거절된 행만 버린다.
 // 한 요청의 값 때문에 같은 배치에 든 다른 요청의 사용액까지 사라지면 예산 검사가 느슨해지기 때문이다.
-// 연결 오류 등 DB 가 답하지 못한 실패는 나눠도 같으므로 나누지 않는다
+// 연결 오류 등 DB 가 답하지 못한 실패는 나눠도 같으므로 나누지 않고 잠깐 뒤 다시 쓴다
 func (u *UsageRecorder) store(ctx context.Context, batch []UsageEvent) {
-	err := u.write(ctx, batch)
+	err := u.writeRetrying(ctx, batch)
 	var rejected *pgconn.PgError
 	switch {
 	case err == nil:
@@ -158,6 +164,22 @@ func (u *UsageRecorder) store(ctx context.Context, batch []UsageEvent) {
 	default:
 		u.logger.Error("사용량 배치 쓰기 실패", "count", len(batch), "err", err)
 	}
+}
+
+// writeRetrying 은 DB 가 답하지 못한 실패(연결 끊김·시간 초과)면 retryWait 부터 두 배씩 기다리며 usageWriteRetries 번 다시 쓴다
+// (litellm 은 2**i 초). 커밋은 됐는데 응답만 잃었다면 다시 쓴 request_log 가 같은 request_id 로 거절되므로 사용액이 두 번 더해지지 않는다
+func (u *UsageRecorder) writeRetrying(ctx context.Context, batch []UsageEvent) error {
+	err := u.write(ctx, batch)
+	var rejected *pgconn.PgError
+	for attempt := 0; attempt < usageWriteRetries && err != nil && !errors.As(err, &rejected); attempt++ {
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(u.retryWait << attempt):
+		}
+		err = u.write(ctx, batch)
+	}
+	return err
 }
 
 // write 는 request_log 를 넣고 키·팀·사용자 spend 를 더한다. 한 트랜잭션이다.
