@@ -32,7 +32,7 @@ func newKeyWorld(t *testing.T) *keyWorld {
 	w.teams = NewTeams(db, w.users, cache)
 	w.keys = NewKeys(db, cache)
 	master, _ := NewMasterKey(testMasterKey)
-	w.auth = NewAuthenticator(master, w.keys, w.users, w.teams, cache, clock)
+	w.auth = NewAuthenticator(master, w.keys, w.users, w.teams, NewProjects(db, cache), cache, clock)
 	return w
 }
 

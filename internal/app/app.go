@@ -305,7 +305,8 @@ func assemble(cfg Config, p parts, usage usageSink) modules {
 	ipAllow := auth.NewIPAllowlist(settings, cfg.TrustedProxies, time.Now, cfg.AllowedIPsDisabled, logger)
 	bodyLog := limits.NewBodyLogging(settings, time.Now, logger)
 	router := inference.NewRouterConfig(settings, time.Now, logger)
-	authenticator := auth.NewAuthenticator(cfg.MasterKey, keys, users, teams, cache, time.Now)
+	projects := auth.NewProjects(db, cache)
+	authenticator := auth.NewAuthenticator(cfg.MasterKey, keys, users, teams, projects, cache, time.Now)
 	if cfg.JWT.Enabled() {
 		authenticator.EnableJWT(cfg.JWT, cfg.Groups, &http.Client{Timeout: 5 * time.Second, Transport: noProxyTransport()}, logger)
 	}
@@ -319,7 +320,7 @@ func assemble(cfg Config, p parts, usage usageSink) modules {
 			core.HealthRoutes(p.lifecycle, db),
 			p.login.Routes(),
 			inference.NewHandlers(deployments, upstreamClient(), usage, limits.NewGate(policies, counters, time.Now), guardrails, bodyLog, router, counters, time.Now, logger).Routes(),
-			admin.NewHandlers(admin.Deps{DB: db, Teams: teams, Users: users, Keys: keys, Projects: auth.NewProjects(db, cache), Organizations: auth.NewOrganizations(db), Policies: policies, Deployments: deployments, Guardrails: guardrails,
+			admin.NewHandlers(admin.Deps{DB: db, Teams: teams, Users: users, Keys: keys, Projects: projects, Organizations: auth.NewOrganizations(db), Policies: policies, Deployments: deployments, Guardrails: guardrails,
 				Usage: limits.NewUsageQuery(db), Settings: settings, IPAllow: ipAllow, BodyLogging: bodyLog, Router: router, AuditChainKey: cfg.MasterKey.AuditChainKey(), Now: time.Now, Logger: logger}).Routes(),
 		),
 	}
