@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -84,5 +85,31 @@ func TestAudit_IsNotReadableByInternalUsers(t *testing.T) {
 	api.h.ServeHTTP(rec, req)
 	if rec.Code != 401 { // 라우트 권한 거절은 litellm 처럼 401 이다
 		t.Errorf("일반 사용자의 감사 조회 = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// cancelOnWrite 는 응답을 쓰는 순간 요청 ctx 를 취소한다. 응답을 받자마자 끊는 클라이언트다
+type cancelOnWrite struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (c cancelOnWrite) Write(b []byte) (int, error) {
+	c.cancel()
+	return c.ResponseRecorder.Write(b)
+}
+
+func TestAudit_RecordsChangeEvenIfClientDisconnectsAfterResponse(t *testing.T) {
+	api := newAPI(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	req := httptest.NewRequestWithContext(ctx, "POST", "/team/new", strings.NewReader(`{"team_id":"research"}`))
+	req.Header.Set("Authorization", "Bearer "+testMasterKey)
+	rec := cancelOnWrite{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
+	api.h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("팀 생성 = %d %s", rec.Code, rec.Body)
+	}
+	if logs := auditLogs(t, api, "table_name=LiteLLM_TeamTable"); len(logs) != 1 {
+		t.Errorf("끊긴 요청의 변경 기록 = %d 건, want 1", len(logs))
 	}
 }

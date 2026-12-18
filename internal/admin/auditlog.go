@@ -76,8 +76,10 @@ func (h *Handlers) audited(action, table string, targets auditTargets, next http
 			return
 		}
 		_ = json.Unmarshal(captured.body.Bytes(), &resp) // 응답이 객체가 아니면(목록 등) 대상은 요청에서만 찾는다
+		// 변경은 이미 커밋됐다. 응답 직후 클라이언트가 끊어도 기록은 남겨야 한다
+		ctx := context.WithoutCancel(r.Context())
 		for _, id := range targets(r, req, resp) {
-			if err := h.audit.record(r.Context(), principal(r.Context()), action, table, id, before[id], scrubbed(req)); err != nil {
+			if err := h.audit.record(ctx, principal(ctx), action, table, id, before[id], scrubbed(req)); err != nil {
 				h.logger.Error("감사 기록 실패", "action", action, "table", table, "object_id", id, "err", err)
 			}
 		}
@@ -256,8 +258,8 @@ func (a authAudit) Record(ctx context.Context, e auth.Event) {
 	if e.Action == "access_denied" && !a.throttledDenial(e) {
 		return
 	}
-	// 사용자 테이블의 사건으로 적는다. 대상 id 는 행위자와 같다
-	if err := a.log.recordAs(ctx, cmp.Or(e.UserID, "anonymous"), e.KeyToken, e.Action, auditUserTable, e.UserID, nil, e.Values); err != nil {
+	// 사용자 테이블의 사건으로 적는다. 대상 id 는 행위자와 같다. 사건은 이미 일어났으니 클라이언트가 끊어도 남긴다
+	if err := a.log.recordAs(context.WithoutCancel(ctx), cmp.Or(e.UserID, "anonymous"), e.KeyToken, e.Action, auditUserTable, e.UserID, nil, e.Values); err != nil {
 		a.logger.Error("감사 기록 실패", "action", e.Action, "user", e.UserID, "err", err)
 	}
 }
