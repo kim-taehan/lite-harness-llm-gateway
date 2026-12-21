@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -33,7 +34,14 @@ type fakeJWKS struct {
 	mu       sync.Mutex
 	keys     []map[string]any
 	failing  bool
+	held     *heldRequest
 	requests atomic.Int32
+}
+
+// heldRequest 는 붙잡아 둔 JWKS 요청 하나다. 느린 인증 서버를 흉내 낸다
+type heldRequest struct {
+	entered chan struct{} // 요청이 들어오면 닫힌다
+	release chan struct{} // 닫으면 응답한다
 }
 
 func newFakeJWKS(t *testing.T) *fakeJWKS {
@@ -41,6 +49,14 @@ func newFakeJWKS(t *testing.T) *fakeJWKS {
 	f := &fakeJWKS{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.requests.Add(1)
+		f.mu.Lock()
+		held := f.held
+		f.held = nil
+		f.mu.Unlock()
+		if held != nil {
+			close(held.entered)
+			<-held.release
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.failing {
@@ -57,6 +73,14 @@ func (f *fakeJWKS) publish(keys ...map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys = keys
+}
+
+// holdNext 는 다음 요청을 release 가 닫힐 때까지 붙잡는다
+func (f *fakeJWKS) holdNext() *heldRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.held = &heldRequest{entered: make(chan struct{}), release: make(chan struct{})}
+	return f.held
 }
 
 func (f *fakeJWKS) setFailing(v bool) {
@@ -319,6 +343,77 @@ func TestJWT_KeepsWorkingOnStaleKeysWhileKeycloakIsDownThenFailsClosed(t *testin
 	clock.Advance(jwksStaleTTL) // 마지막 키도 너무 오래됨
 	if _, err := v.verify(t.Context(), sign()); !errors.Is(err, errJWKSUnavailable) {
 		t.Fatalf("너무 오래된 키는 쓰면 안 된다(검증 실패로 닫는다): %v", err)
+	}
+}
+
+// 키를 새로 받는 동안 잠금을 잡고 있으면, 인증 서버가 느릴 때 쓸 수 있는 키가 있는 요청까지 모두 기다린다
+func TestJWT_SlowJWKSRefreshDoesNotBlockTokensWithUsableKeys(t *testing.T) {
+	jwks, clock := newFakeJWKS(t), newClock()
+	key := mustRSA(t, 2048)
+	jwks.publish(rsaJWK("k1", &key.PublicKey))
+	v := newTestVerifier(t, jwks, clock)
+	sign := func() string {
+		return signRS256(t, key, map[string]any{"alg": "RS256", "kid": "k1"}, validPayload(clock.Now(), nil))
+	}
+	if _, err := v.verify(t.Context(), sign()); err != nil {
+		t.Fatal(err)
+	}
+
+	clock.Advance(jwksTTL + time.Second) // 캐시 만료: 다음 요청이 키를 새로 받는다
+	held := jwks.holdNext()
+	refreshed := make(chan error, 1)
+	go func() {
+		_, err := v.verify(t.Context(), sign())
+		refreshed <- err
+	}()
+	<-held.entered
+
+	verified := make(chan error, 1)
+	go func() {
+		_, err := v.verify(t.Context(), sign())
+		verified <- err
+	}()
+	select {
+	case err := <-verified:
+		if err != nil {
+			t.Errorf("받는 중에도 마지막 키로 검증해야 한다: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("인증 서버가 느린 동안 쓸 수 있는 키가 있는 요청이 기다렸다")
+	}
+	close(held.release)
+	if err := <-refreshed; err != nil {
+		t.Errorf("키를 받은 요청: %v", err)
+	}
+}
+
+// 키를 받던 요청의 클라이언트가 끊어도 받기는 끝까지 한다. 다른 요청들도 그 결과를 쓰고, 실패로 끝나면 jwksMinRefetch 동안 다시 받지 않는다
+func TestJWT_RefreshSurvivesTheFetchingClientDisconnecting(t *testing.T) {
+	jwks, clock := newFakeJWKS(t), newClock()
+	oldKey, newKey := mustRSA(t, 2048), mustRSA(t, 2048)
+	jwks.publish(rsaJWK("k1", &oldKey.PublicKey))
+	v := newTestVerifier(t, jwks, clock)
+	if _, err := v.verify(t.Context(), signRS256(t, oldKey, map[string]any{"alg": "RS256", "kid": "k1"}, validPayload(clock.Now(), nil))); err != nil {
+		t.Fatal(err)
+	}
+
+	jwks.publish(rsaJWK("k1", &oldKey.PublicKey), rsaJWK("k2", &newKey.PublicKey)) // 키 회전
+	clock.Advance(jwksMinRefetch)
+	rotated := signRS256(t, newKey, map[string]any{"alg": "RS256", "kid": "k2"}, validPayload(clock.Now(), nil))
+	held := jwks.holdNext()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = v.verify(ctx, rotated) // 끊긴 요청이라 결과는 보지 않는다
+	}()
+	<-held.entered
+	cancel()
+	close(held.release)
+	<-done
+
+	if _, err := v.verify(t.Context(), rotated); err != nil {
+		t.Errorf("끊긴 요청이 받던 키를 다른 요청이 쓰지 못했다: %v", err)
 	}
 }
 
