@@ -32,6 +32,8 @@ GATEWAY_MASTER_KEY=sk-... GATEWAY_DATABASE_URL=postgres://user:pass@db:5432/gate
 | `GATEWAY_ALLOWED_IPS_DISABLE` | 없음 | `true` 면 대시보드에서 정한 IP 허용 목록을 무시한다(목록에서 자기 IP 를 빼고 저장해 잠겼을 때의 비상 해제. 기동 로그에 경고) |
 | `GATEWAY_TRUSTED_PROXIES` | 없음 | 앞단 프록시(nginx 등)의 IP·CIDR, 쉼표로 구분. 앞단 뒤에서 로그인 시도 제한이 사용자별로 걸리게 `X-Forwarded-For` 를 믿는다. 게이트웨이를 직접 열면 비워 둔다 |
 
+로컬에서 SSO 를 시험하려면 `docker compose -f dev/compose.yaml up -d` 로 시험용 Keycloak 을 띄운다. 게이트웨이 환경 변수와 로그인 계정은 그 파일 머리에 있다(값은 모두 시험용).
+
 `SIGTERM` 을 받으면 liveness 를 503 으로 내리고, 진행 중인 요청을 최대 60초 기다린 뒤 끝난다.
 
 ## 코드 구조
