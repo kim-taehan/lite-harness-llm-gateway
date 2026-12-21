@@ -1,0 +1,19 @@
+# 로컬 SSO 시험용 Keycloak. 운영과 무관하다. 값은 모두 시험용이다.
+#   docker compose -f dev/compose.yaml up -d
+# 게이트웨이 환경 변수:
+#   GATEWAY_SSO_ISSUER=http://localhost:4116/realms/gateway
+#   GATEWAY_SSO_CLIENT_ID=llm-gateway
+#   GATEWAY_SSO_CLIENT_SECRET=gateway-dev-secret
+#   GATEWAY_PUBLIC_URL=http://localhost:4000
+# 로그인: kim / kim-dev-password
+services:
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1
+    command: start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+    ports:
+      - "4116:8080" # 옛 gateway/docker-dev 의 4115 와 겹치지 않게
+    volumes:
+      - ./keycloak:/opt/keycloak/data/import:ro
