@@ -62,6 +62,42 @@ func TestModels_DashboardTableEditAndPause(t *testing.T) {
 	}
 }
 
+// 구식 경로: GET /model/info 는 /v1/model/info 와 같고, POST /model/update 는 litellm_params 만 합친다(null 은 있던 값을 둔다)
+func TestModels_LegacyInfoAndUpdate(t *testing.T) {
+	upstream, _ := fakeOllama(t)
+	api := newAPI(t)
+	created := api.ok("POST", "/model/new", map[string]any{"model_name": "m1",
+		"litellm_params": map[string]any{"model": "ollama/x", "api_base": upstream.URL, "rpm": 10},
+		"model_info":     map[string]any{"max_input_tokens": 8192}})
+	id := created["model_info"].(map[string]any)["id"].(string)
+
+	if one := api.ok("GET", "/model/info?litellm_model_id="+id, nil)["data"].([]any); len(one) != 1 {
+		t.Errorf("/model/info = %v", one)
+	}
+
+	updated := api.ok("POST", "/model/update", map[string]any{"model_name": "m1-renamed",
+		"litellm_params": map[string]any{"model": "ollama/z", "api_base": nil},
+		"model_info":     map[string]any{"id": id, "max_input_tokens": 1}})
+	params, info := updated["litellm_params"].(map[string]any), updated["model_info"].(map[string]any)
+	if updated["model_name"] != "m1-renamed" || params["model"] != "ollama/z" || params["api_base"] != upstream.URL || params["rpm"] != 10.0 ||
+		info["max_input_tokens"] != 8192.0 {
+		t.Errorf("구식 수정 = %v", updated)
+	}
+
+	for name, c := range map[string]struct {
+		body    map[string]any
+		message string
+	}{
+		"id 없음":   {map[string]any{"litellm_params": map[string]any{}, "model_info": map[string]any{}}, "Authentication Error, model_info.id not provided"},
+		"없는 모델":   {map[string]any{"litellm_params": map[string]any{}, "model_info": map[string]any{"id": "nope"}}, "Authentication Error, model not found"},
+		"파라미터 없음": {map[string]any{"model_info": map[string]any{"id": id}}, "Authentication Error, litellm_params not provided"},
+	} {
+		if status, body := api.do("POST", "/model/update", c.body); status != 400 || errField(body, "message") != c.message || errField(body, "type") != "auth_error" {
+			t.Errorf("%s: %d %v", name, status, body)
+		}
+	}
+}
+
 func TestModels_PublicModelHubShowsOnlyPublishedGroups(t *testing.T) {
 	upstream, _ := fakeOllama(t)
 	api := newAPI(t)
