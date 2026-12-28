@@ -57,6 +57,17 @@ func (u upstreamUsage) tokens() (prompt, completion int) {
 	return u.PromptTokens + u.InputTokens, u.CompletionTokens + u.OutputTokens
 }
 
+// keepingInput 은 스트림의 나중 usage 다. Anthropic 스트림은 입력 토큰을 message_start 에, 출력 토큰을 message_delta 에 나눠 싣고
+// message_delta 에는 입력이 빠질 수 있어, 나중 usage 에 입력이 없으면 앞에서 받은 입력을 잇는다
+func keepingInput(earlier, later *upstreamUsage) *upstreamUsage {
+	if earlier == nil || later.PromptTokens != 0 || later.InputTokens != 0 {
+		return later
+	}
+	merged := *later
+	merged.PromptTokens, merged.InputTokens = earlier.PromptTokens, earlier.InputTokens
+	return &merged
+}
+
 // upstreamAPI 는 중계할 OpenAI API 하나다
 type upstreamAPI struct {
 	path string
@@ -68,6 +79,9 @@ var (
 	apiChat       = upstreamAPI{path: "chat/completions", injectUsage: true}
 	apiResponses  = upstreamAPI{path: "responses"}
 	apiEmbeddings = upstreamAPI{path: "embeddings"}
+	// apiMessages 는 Anthropic Messages 다. 업스트림(vLLM)의 /v1/messages 에 그대로 보낸다(messages.go)
+	apiMessages    = upstreamAPI{path: "messages"}
+	apiCountTokens = upstreamAPI{path: "messages/count_tokens"}
 )
 
 // relayRequest 는 중계할 요청 하나다. requested 는 클라이언트가 부른 이름이고, body["model"] 은 보낼 때마다 그 배포의 업스트림 이름으로 바뀐다
@@ -377,6 +391,9 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, g
 		Response *struct {
 			Usage *upstreamUsage `json:"usage"`
 		} `json:"response"` // Responses 의 response.completed 이벤트
+		Message *struct {
+			Usage *upstreamUsage `json:"usage"`
+		} `json:"message"` // Anthropic Messages 의 message_start 이벤트(입력 토큰)
 	}
 	if json.Unmarshal(payload, &chunk) == nil {
 		if guard != nil && len(chunk.Choices) > 0 {
@@ -392,6 +409,9 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, g
 		if chunk.Response != nil && chunk.Response.Usage != nil {
 			x.usage = chunk.Response.Usage
 		}
+		if chunk.Message != nil && chunk.Message.Usage != nil {
+			x.usage = chunk.Message.Usage
+		}
 		if len(chunk.Choices) > 0 || len(chunk.Delta) > 0 {
 			x.chunks++
 			if x.firstToken == nil {
@@ -400,7 +420,7 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, g
 			}
 		}
 		if chunk.Usage != nil {
-			x.usage = chunk.Usage
+			x.usage = keepingInput(x.usage, chunk.Usage)
 			if len(chunk.Choices) == 0 && !clientWantsUsage {
 				return nil, false, nil
 			}
@@ -479,11 +499,13 @@ func withModel(data []byte, model string) []byte {
 		obj["model"] = model
 		changed = true
 	}
-	// Responses 스트림 이벤트는 response 객체 안에 model 이 있다
-	if inner, ok := obj["response"].(map[string]any); ok {
-		if _, has := inner["model"]; has {
-			inner["model"] = model
-			changed = true
+	// Responses 스트림 이벤트는 response 객체 안에, Anthropic message_start 는 message 객체 안에 model 이 있다
+	for _, key := range []string{"response", "message"} {
+		if inner, ok := obj[key].(map[string]any); ok {
+			if _, has := inner["model"]; has {
+				inner["model"] = model
+				changed = true
+			}
 		}
 	}
 	if !changed {

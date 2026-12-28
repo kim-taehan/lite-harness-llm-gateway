@@ -454,7 +454,6 @@ POST /v1/mcp/server/{server_id}/user-credential authenticated
 POST /v1/mcp/server/{server_id}/user-env-vars authenticated
 POST /v1/mcp/toolset authenticated
 POST /v1/memory authenticated
-POST /v1/messages authenticated
 POST /v1/search/{search_tool_name} authenticated
 POST /v1/systemone authenticated
 POST /v1/tool/policy authenticated

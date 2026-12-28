@@ -183,13 +183,14 @@ func marshalOrEmpty(v any) json.RawMessage {
 }
 
 // streamAssembly 는 스트림 응답을 스트림이 아닌 응답 모양으로 다시 모은다(litellm 이 저장하는 모양과 같다).
-// Chat Completions 는 choice 별로 delta 를 이어 붙이고, Responses 는 마지막 response.completed 의 response 를 쓴다
+// Chat Completions 는 choice 별로 delta 를 이어 붙이고, Responses 는 마지막 response.completed 의 response 를 쓴다.
+// Anthropic Messages 는 글 조각을 이어 붙인 text 하나로 모은다(생각·도구 호출 조각은 남기지 않는다)
 type streamAssembly struct {
 	head      map[string]any // 첫 청크의 id·created·system_fingerprint
 	choices   map[int]*choiceText
 	usage     any
 	completed any         // Responses 의 최종 response 객체
-	partial   clippedText // Responses 가 끝나기 전에 끊겼을 때의 글
+	partial   clippedText // Responses 가 끝나기 전에 끊겼을 때의 글, Anthropic Messages 의 글
 }
 
 type choiceText struct {
@@ -218,6 +219,13 @@ func (s *streamAssembly) add(payload []byte) {
 		if kind, _ := event["type"].(string); kind == "response.completed" || kind == "response.incomplete" || kind == "response.failed" {
 			s.completed = response
 		}
+		return
+	}
+	// Anthropic Messages 는 글 조각이 content_block_delta 의 delta.text 로 온다. usage 는 아래에서 message_delta 의 것을 받는다
+	if kind, _ := event["type"].(string); kind == "content_block_delta" {
+		delta, _ := event["delta"].(map[string]any)
+		text, _ := delta["text"].(string)
+		s.partial.add(text)
 		return
 	}
 	if kind, _ := event["type"].(string); kind == "response.output_text.delta" {
@@ -286,6 +294,14 @@ func (s *streamAssembly) addChoice(raw any) {
 }
 
 func (s *streamAssembly) result(model string, api upstreamAPI) any {
+	if api == apiMessages {
+		out := map[string]any{"type": "message", "role": "assistant", "model": model,
+			"content": []any{map[string]any{"type": "text", "text": s.partial.String()}}}
+		if s.usage != nil {
+			out["usage"] = s.usage
+		}
+		return out
+	}
 	if api == apiResponses {
 		if s.completed != nil {
 			completed := clipStrings(s.completed).(map[string]any)

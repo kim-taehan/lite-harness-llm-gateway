@@ -179,6 +179,15 @@ sequenceDiagram
 
 순서가 litellm 과 다른 점: 배포 선택(5단계)을 동시성 확인 앞에 둔다. 동시성 한도가 배포 단위라 어느 배포인지 알아야 슬롯을 잡을 수 있기 때문이다. 표의 단계 번호는 실패 응답 기준이다.
 
+### 4.1.1 Anthropic Messages (`/v1/messages`, 2026-12-28)
+
+Claude Code 같은 Anthropic 클라이언트용이다. 인증(`x-api-key` 도 받는다)·모델 권한·한도·사용량 기록·가드레일·폴백은 위 표와 같은 경로를 탄다.
+- **litellm 과 다른 점(사용자 결정 2026-12-28)**: litellm 은 Ollama·vLLM 앞에서 Anthropic 요청을 Chat Completions 로 바꿔 보내고 응답을 되돌려 바꾼다(`anthropic/pass_through/adapters`, 약 4,200줄). 우리 업스트림(vLLM)은 `/v1/messages` 를 직접 받으므로 본문을 바꾸지 않고 업스트림의 `/v1/messages` 로 중계한다. 생각·도구 블록이 모델이 낸 그대로 나가고 변환에서 빠지는 칸이 없다. 대신 `/v1/messages` 를 받지 못하는 업스트림(옛 Ollama 등)에 둔 모델은 이 경로로 쓸 수 없다
+- 오류는 litellm 처럼 Anthropic 모양 `{"type":"error","error":{"type","message"}}` 이다. 상태로 type 을 정하고(400 `invalid_request_error`, 429 `rate_limit_error` …), 업스트림이 이미 그 모양으로 답했으면 그대로 넘긴다. 인증 실패는 핸들러 앞에서 끝나므로 litellm 처럼 OpenAI 모양 그대로다
+- 사용량: 스트림은 입력 토큰을 `message_start` 에서, 출력 토큰을 `message_delta` 에서 읽어 합친다
+- 스트림 도중 가드레일(응답 글 가리기)은 Chat Completions 만 한다. Messages 스트림은 Responses 처럼 요청 검사만 하고, 스트림이 아닌 응답은 응답 검사도 한다
+- `/v1/messages/count_tokens`: litellm 처럼 한도를 보지 않고 사용량도 남기지 않는다. litellm 은 토크나이저로 직접 세지만 우리는 업스트림의 `/v1/messages/count_tokens` 에 물어 그 모델의 토크나이저로 센다. 키가 그 모델을 쓸 수 있는지는 본다
+
 ### 4.2 스트림 취소와 정리
 
 - 클라이언트가 끊으면 `r.Context()` 가 취소되고, 같은 ctx 로 만든 업스트림 요청(`http.NewRequestWithContext`)이 끊긴다. 업스트림 연결이 닫혀 Ollama 도 생성을 멈춘다

@@ -260,7 +260,6 @@ func stubs() []stub {
 		stubUnsupported("Tool policies", "DELETE /v1/tool/{tool_name}/overrides"),
 
 		// playground: 우리에게 없는 추론 종류
-		stubUnsupported("Anthropic messages", "POST /v1/messages"),
 		stubUnsupported("Image generation", "POST /images/generations"),
 		stubUnsupported("Image editing", "POST /images/edits"),
 		stubUnsupported("Speech", "POST /audio/speech"),

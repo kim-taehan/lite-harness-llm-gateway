@@ -18,6 +18,13 @@ func rewriteRequestTexts(body map[string]any, api upstreamAPI, fn textFunc) erro
 	case apiChat.path:
 		messages, _ := body["messages"].([]any)
 		return rewriteEachContent(messages, fn)
+	case apiMessages.path:
+		// Anthropic 은 시스템 프롬프트를 messages 밖 system(글 또는 text 조각 목록)에 둔다
+		if err := rewriteContent(body, "system", fn); err != nil {
+			return err
+		}
+		messages, _ := body["messages"].([]any)
+		return rewriteEachContent(messages, fn)
 	case apiResponses.path:
 		if err := rewriteString(body, "instructions", fn); err != nil {
 			return err
@@ -124,6 +131,10 @@ func rewriteResponseTexts(data []byte, api upstreamAPI, fn textFunc) ([]byte, er
 	case apiResponses.path:
 		output, _ := obj["output"].([]any)
 		if err := rewriteEachContent(output, wrapped); err != nil {
+			return nil, err
+		}
+	case apiMessages.path:
+		if err := rewriteContent(obj, "content", wrapped); err != nil {
 			return nil, err
 		}
 	}
