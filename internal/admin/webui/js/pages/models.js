@@ -179,6 +179,9 @@ async function removeModel(m, reload) {
   }
 }
 
+// litellm REASONING_EFFORT 의 이름과 순서(서버 inference/reasoningeffort.go 와 같다)
+const REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
 const numberOrNull = (input) => (input.value.trim() === '' ? null : Number(input.value))
 
 function editModel(m, reload) {
@@ -194,6 +197,17 @@ function editModel(m, reload) {
   const maxOutput = el('input', { type: 'number', min: '0', value: info.max_output_tokens ?? '' })
   const reasoning = el('input', { type: 'checkbox', checked: !!info.supports_reasoning })
   const vision = el('input', { type: 'checkbox', checked: !!info.supports_vision })
+  // 받는 추론 강도(litellm model_info.reasoning_effort_levels). 데스크탑이 /model_group/info 에서 읽어 단계 선택지로 쓴다
+  const savedEfforts = Array.isArray(info.reasoning_effort_levels) ? info.reasoning_effort_levels : []
+  const effortChecks = REASONING_EFFORTS.map((name) => el('input', { type: 'checkbox', value: name, checked: savedEfforts.includes(name) }))
+  const effortsField = el('div', { class: 'field' },
+    el('label', {}, t('models.reasoningEfforts')),
+    el('div', { class: 'checks' }, effortChecks.map((box) => el('label', { class: 'check' }, box, box.value))),
+    el('div', { class: 'hint' }, t('models.reasoningEffortsHint')))
+  // .field 가 display:flex 라 hidden 속성은 먹지 않는다. 공용 .hidden 클래스로 숨긴다
+  const showEfforts = () => effortsField.classList.toggle('hidden', !reasoning.checked)
+  reasoning.addEventListener('change', showEfforts)
+  showEfforts()
   const perMillion = (v) => (v == null ? '' : +(v * 1e6).toFixed(6))
   const inputPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.input_cost_per_token), placeholder: t('models.free') })
   const outputPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.output_cost_per_token), placeholder: t('models.free') })
@@ -207,6 +221,7 @@ function editModel(m, reload) {
       field(t('models.apiKey'), apiKey),
       el('div', { class: 'row' }, field(t('models.maxInput'), maxInput), field(t('models.maxOutput'), maxOutput)),
       el('div', { class: 'field' }, el('div', { class: 'checks' }, el('label', { class: 'check' }, reasoning, t('models.reasoning')), el('label', { class: 'check' }, vision, t('models.vision')))),
+      effortsField,
       el('details', { open: info.input_cost_per_token != null },
         el('summary', {}, t('models.priceTitle')),
         el('div', { class: 'row mt' }, field(t('models.inputPrice'), inputPrice), field(t('models.outputPrice'), outputPrice)))),
@@ -218,9 +233,12 @@ function editModel(m, reload) {
           // 비워 두면 지금 키를 그대로 둔다(키는 다시 보여 주지 않는다)
           if (apiKey.value) litellmParams.api_key = apiKey.value
           const toPerToken = (input) => (numberOrNull(input) == null ? null : numberOrNull(input) / 1e6)
+          const efforts = effortChecks.filter((box) => box.checked).map((box) => box.value)
           const modelInfo = {
             max_input_tokens: numberOrNull(maxInput), max_output_tokens: numberOrNull(maxOutput),
             supports_reasoning: reasoning.checked, supports_vision: vision.checked, mode: 'chat',
+            // 고르지 않았으면 키를 지운다(null). 그러면 데스크탑은 그 모델을 기본 강도로만 쓴다
+            reasoning_effort_levels: reasoning.checked && efforts.length ? efforts : null,
             input_cost_per_token: toPerToken(inputPrice), output_cost_per_token: toPerToken(outputPrice),
           }
           const bodyFields = { model_name: name.value.trim(), litellm_params: litellmParams, model_info: modelInfo }

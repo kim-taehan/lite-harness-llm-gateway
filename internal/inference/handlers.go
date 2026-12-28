@@ -291,6 +291,7 @@ func ModelGroupRow(name string, group []Deployment) map[string]any {
 		"supports_vision":                     false,
 		"supports_function_calling":           false,
 		"supports_reasoning":                  first.SupportsReasoning,
+		"supported_reasoning_efforts":         supportedReasoningEfforts(group),
 		"supported_openai_params":             []string{},
 		"configurable_clientside_auth_params": nil,
 	}

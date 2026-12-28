@@ -149,6 +149,8 @@
   "models.maxOutput": "최대 출력 토큰",
   "models.features": "기능",
   "models.reasoning": "추론",
+  "models.reasoningEfforts": "받는 추론 강도",
+  "models.reasoningEffortsHint": "업스트림 모델이 받는 reasoning_effort 값만 고르세요. 데스크탑 앱은 고른 단계를 선택지로 보이고, 고르지 않으면 기본 강도로만 씁니다.",
   "models.vision": "이미지",
   "models.price": "100만 토큰당 단가",
   "models.priceValue": "입력 {input} · 출력 {output}",
