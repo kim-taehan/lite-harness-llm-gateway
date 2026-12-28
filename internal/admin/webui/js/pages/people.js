@@ -15,6 +15,11 @@ import { createKey } from './keys.js'
 const SYSTEM_USERS = ['default_user_id'] // 사람 계정이 아닌 행(litellm 이 팀을 만들 때 넣는 기본 사용자)
 const ROLE_CHOICES = ['internal_user', 'proxy_admin_viewer', 'proxy_admin']
 
+// 목록과 서랍은 이름(user_alias)을 먼저 보인다. SSO 계정은 이메일 없이 사번 같은 ID 만 있어 누군지 알아보기 어렵다
+const personName = (u) => u.user_alias || u.user_email || u.user_id
+// personContact 는 이름 옆에 덧붙이는 이메일(없으면 ID)이다. 이름이 없으면 이미 이름 자리에 보이므로 비운다
+const personContact = (u) => (u.user_alias ? u.user_email || u.user_id : '')
+
 export function render(root, params, s) {
   return tabbedPage(root, params, s, {
     name: 'people', title: t('nav.people'),
@@ -144,7 +149,7 @@ async function peopleTab(root, params, s) {
       rows, empty: t('people.empty'), onRowClick: (u) => select(u.user_id),
       columns: [
         ...(s.isAdmin ? [pickColumn(rows)] : []),
-        { label: t('people.person'), render: (u) => el('div', { class: 'person' }, avatar(u.user_email || u.user_id, 's'), el('div', {}, el('b', {}, u.user_email || u.user_id), el('span', { class: u.user_role === 'proxy_admin' ? 'admin' : '' }, t(`role.${u.user_role}`)))) },
+        { label: t('people.person'), render: (u) => el('div', { class: 'person' }, avatar(personName(u), 's'), el('div', {}, el('b', {}, personName(u)), ...(personContact(u) ? [el('span', {}, `${personContact(u)} · `)] : []), el('span', { class: u.user_role === 'proxy_admin' ? 'admin' : '' }, t(`role.${u.user_role}`)))) },
         { label: t('people.teams'), render: (u) => teamChips(data, u.teams || []) },
         { label: t('people.today'), render: (u) => meter(data.usage[u.user_id]?.tokens || 0, u.tpd_limit ?? null, { size: 'mini' }) },
         { label: t('people.week'), render: (u) => el('span', { class: 'week-used' }, t('people.tokensN', { n: formatNumber(data.weekUsage[u.user_id]?.tokens || 0) })) },
@@ -174,8 +179,8 @@ async function peopleTab(root, params, s) {
     const act = (label, fn) => el('button', { class: 'btn', type: 'button', onclick: fn }, label)
     const trend = usageTrend('user', u.user_id, u.user_email || u.user_id)
     return el('aside', { class: 'drawer' },
-      el('div', { class: 'd-head' }, avatar(u.user_email || u.user_id, 'l'),
-        el('div', {}, el('b', {}, u.user_email || u.user_id), el('span', {}, [t(`role.${u.user_role}`), ...(u.teams || []).map((id) => teamName(data, id)), t('people.since', { date: formatDate(u.created_at) })].join(' · '))),
+      el('div', { class: 'd-head' }, avatar(personName(u), 'l'),
+        el('div', {}, el('b', {}, personName(u)), el('span', {}, [...(personContact(u) ? [personContact(u)] : []), t(`role.${u.user_role}`), ...(u.teams || []).map((id) => teamName(data, id)), t('people.since', { date: formatDate(u.created_at) })].join(' · '))),
         el('button', { class: 'btn ghost small', type: 'button', onclick: () => select(u.user_id) }, t('common.close'))),
       el('div', { class: 'd-sec' },
         el('h3', {}, t('people.today'), el('span', { class: 'muted' }, t('people.resets'))),
