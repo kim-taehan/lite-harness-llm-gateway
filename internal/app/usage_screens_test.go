@@ -82,6 +82,17 @@ func TestUsageScreens_AggregatedKeysUsersExportAndLogs(t *testing.T) {
 	if entity["metadata"].(map[string]any)["team_alias"] != "팀1" || entity["metrics"].(map[string]any)["api_requests"] != 2.0 {
 		t.Errorf("팀 사용량 = %v", team)
 	}
+	// 구식 /team/daily/activity 는 aggregated 와 같은 모양에 page·total_pages 를 단다
+	legacy := jsonOf(t, b.do("GET", "/team/daily/activity?"+dates+"&team_ids=t1&page=1&page_size=10", nil, master))
+	legacyMeta := legacy["metadata"].(map[string]any)
+	legacyEntity := legacy["results"].([]any)[0].(map[string]any)["breakdown"].(map[string]any)["entities"].(map[string]any)["t1"].(map[string]any)
+	if legacyMeta["page"] != 1.0 || legacyMeta["total_pages"] != 1.0 || legacyMeta["has_more"] != false || legacyMeta["total_api_requests"] != 2.0 ||
+		legacyEntity["metadata"].(map[string]any)["team_alias"] != "팀1" {
+		t.Errorf("구식 팀 사용량 = %v", legacy)
+	}
+	if beyond := jsonOf(t, b.do("GET", "/team/daily/activity?"+dates+"&team_ids=t1&page=2", nil, master)); len(beyond["results"].([]any)) != 0 || beyond["metadata"].(map[string]any)["total_api_requests"] != 0.0 {
+		t.Errorf("없는 쪽 = %v", beyond)
+	}
 	// 팀 일반 멤버는 팀 전체 권한이 없어 자기 키 사용량만 본다
 	if own := jsonOf(t, b.do("GET", "/team/daily/activity/aggregated?"+dates+"&team_ids=t1", nil, kim)); own["metadata"].(map[string]any)["total_api_requests"] != 2.0 {
 		t.Errorf("팀 멤버의 팀 사용량 = %v", own["metadata"])

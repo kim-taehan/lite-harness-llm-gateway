@@ -307,10 +307,30 @@ func byKey(rows []limits.ActivityRow, keep func(limits.ActivityRow) bool) ([]str
 
 func keepAll(limits.ActivityRow) bool { return true }
 
+// dailyPage 는 구식 GET /team/daily/activity 의 한 쪽이다. 모양은 aggregated 와 같고 날짜 단위로 쪽을 나눈다.
+// litellm 은 원시 행(날짜×팀×키×모델) 단위로 나누지만 /user/daily/activity 와 같게 날짜 단위로 나눈다. 합계도 그 쪽의 날짜만 더한다
+func dailyPage(rows []limits.ActivityRow, c activityContext, entity string, aliases map[string]*string, keyLimit, offset, limit int) row {
+	dates := []string{}
+	for _, a := range rows {
+		if !slices.Contains(dates, a.Date) {
+			dates = append(dates, a.Date)
+		}
+	}
+	slices.Sort(dates)
+	slices.Reverse(dates)
+	onPage := pageOf(dates, offset, limit)
+	page := slices.DeleteFunc(slices.Clone(rows), func(a limits.ActivityRow) bool { return !slices.Contains(onPage, a.Date) })
+	out := aggregatedResponse(page, c, entity, aliases, keyLimit)
+	metadata := out["metadata"].(row)
+	metadata["page"], metadata["total_pages"], metadata["has_more"] = offset/limit+1, totalPages(int64(len(dates)), limit), offset+limit < len(dates)
+	return out
+}
+
 // activity 는 엔티티·하위 경로 하나의 핸들러다
 func (h *reportHandlers) activity(entity, view string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		start, end, ok := activityRange(w, r, !(entity == entityUser && view == "aggregated"))
+		// 쪽을 나누는 구식 daily 는 litellm 도 기간을 400일로 막지 않는다
+		start, end, ok := activityRange(w, r, view != "daily" && !(entity == entityUser && view == "aggregated"))
 		if !ok {
 			return
 		}
@@ -341,6 +361,8 @@ func (h *reportHandlers) activity(entity, view string) http.HandlerFunc {
 		switch view {
 		case "aggregated":
 			writeJSON(w, aggregatedResponse(rows, c, entity, aliases, keyLimit))
+		case "daily":
+			writeJSON(w, dailyPage(rows, c, entity, aliases, keyLimit, offset, limit))
 		case "keys":
 			keys, sums := byKey(rows, keepAll)
 			page := make([]row, 0, limit)
@@ -375,6 +397,10 @@ func activityParams(r *http.Request, view string) (activityQuery, validationErro
 	params := activityQuery{keyLimit: queryInt(r, "api_key_limit", 100, 1, 1000, &errs), offset: queryInt(r, "offset", 0, 0, 0, &errs)}
 	limitDefault := map[string]int{"keys": 50, "users": 50, "search": 100, "model_top_keys": 5}[view]
 	params.limit = queryInt(r, "limit", limitDefault, 1, 100, &errs)
+	if view == "daily" { // 구식 경로는 offset·limit 대신 page·page_size 다(litellm 기본 10)
+		page, size := queryInt(r, "page", 1, 1, 0, &errs), queryInt(r, "page_size", 10, 1, 1000, &errs)
+		params.offset, params.limit = (page-1)*size, size
+	}
 	q := r.URL.Query()
 	if view == "search" && q.Get("search") == "" {
 		errs = append(errs, FieldError{Type: "missing", Loc: []any{"query", "search"}, Msg: "Field required"})

@@ -244,6 +244,51 @@ func (h *platformHandlers) updateModel(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, deploymentRow(updated))
 }
 
+// replaceModelParams 는 구식 POST /model/update 다(litellm update_model). model_info.id 로 배포를 찾아 litellm_params 만 합치고
+// 이름을 바꾼다. litellm 처럼 null 칸은 있던 값을 두고, model_info 는 바꾸지 않으며, 실패는 모두 400 auth_error 다
+func (h *platformHandlers) replaceModelParams(w http.ResponseWriter, r *http.Request) {
+	var req modelRequest
+	if _, ok := requestBody(w, r, &req); !ok {
+		return
+	}
+	id, _ := req.ModelInfo["id"].(string)
+	switch {
+	case req.ModelInfo == nil:
+		authStyle(400, "Authentication Error, model_info not provided").Write(w)
+		return
+	case id == "":
+		authStyle(400, "Authentication Error, model_info.id not provided").Write(w)
+		return
+	}
+	d, err := h.deployments.Find(r.Context(), id)
+	if errors.Is(err, inference.ErrDeploymentNotFound) {
+		authStyle(400, "Authentication Error, model not found").Write(w)
+		return
+	}
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	if req.LitellmParams == nil {
+		authStyle(400, "Authentication Error, litellm_params not provided").Write(w)
+		return
+	}
+	maps.DeleteFunc(req.LitellmParams, func(_ string, v any) bool { return v == nil })
+	if errs := applyModelSpec(&d, req.LitellmParams, nil); len(errs) > 0 {
+		errs.write(w)
+		return
+	}
+	if req.ModelName != nil && *req.ModelName != "" {
+		d.ModelName = *req.ModelName
+	}
+	updated, err := h.deployments.Replace(r.Context(), d)
+	if err != nil {
+		h.internalError(w, r, err)
+		return
+	}
+	core.WriteJSON(w, http.StatusOK, deploymentRow(updated))
+}
+
 func (h *platformHandlers) deleteModel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID *string `json:"id"`

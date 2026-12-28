@@ -147,6 +147,7 @@ GET /management/v1/spend_logs/users internal_user,internal_user_viewer
 GET /mcp-rest/tools/list authenticated
 GET /model-insights authenticated
 GET /model/cost_map/source authenticated
+GET /model/info authenticated
 GET /model/{model_id}/kubernetes_pods authenticated
 GET /openapi.json public
 GET /organization/daily/activity/aggregated authenticated
@@ -205,6 +206,7 @@ GET /tag/summary authenticated
 GET /tag/user-agent/per-user-analytics authenticated
 GET /tag/wau authenticated
 GET /team/available authenticated
+GET /team/daily/activity authenticated
 GET /team/daily/activity/aggregated authenticated
 GET /team/daily/activity/aggregated/keys authenticated
 GET /team/daily/activity/aggregated/model_top_keys authenticated
@@ -386,6 +388,7 @@ POST /mcp-rest/test/tools/list authenticated
 POST /mcp-rest/tools/call authenticated
 POST /model/delete proxy_admin
 POST /model/new proxy_admin
+POST /model/update proxy_admin
 POST /model_group/make_public proxy_admin
 POST /model_hub/update_useful_links proxy_admin
 POST /moyai/connect/start authenticated
