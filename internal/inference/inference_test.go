@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"slices"
 	"testing"
 
 	"llm-gateway/internal/auth"
@@ -92,5 +93,30 @@ func TestModelGroupRow_ListsProvidersOnceAndDefaultsToChatMode(t *testing.T) {
 	group[0].ExtraInfo = map[string]any{"mode": "embedding"}
 	if ModelGroupRow("g", group)["mode"] != "embedding" {
 		t.Error("model_info.mode 가 있으면 그 값이다")
+	}
+}
+
+func TestModelGroupRow_SupportedReasoningEffortsFollowLitellm(t *testing.T) {
+	levels := func(names ...any) map[string]any { return map[string]any{"reasoning_effort_levels": names} }
+	cases := []struct {
+		name  string
+		group []Deployment
+		want  []string // nil 이면 모름(null)
+	}{
+		{"모르는 이름과 중복은 버리고 litellm 순서로 둔다",
+			[]Deployment{{SupportsReasoning: true, ExtraInfo: levels("xhigh", "low", "turbo", "medium", "low")}}, []string{"low", "medium", "xhigh"}},
+		{"정한 배포끼리는 교집합이다",
+			[]Deployment{{SupportsReasoning: true, ExtraInfo: levels("low", "medium", "high")}, {SupportsReasoning: true, ExtraInfo: levels("medium", "high", "xhigh")}}, []string{"medium", "high"}},
+		{"정하지 않은 배포는 좁히지 않는다",
+			[]Deployment{{SupportsReasoning: true}, {SupportsReasoning: true, ExtraInfo: levels("low", "high")}}, []string{"low", "high"}},
+		{"아무도 정하지 않았으면 모른다", []Deployment{{SupportsReasoning: true}}, nil},
+		{"추론을 끈 배포는 아무 강도도 받지 않는다",
+			[]Deployment{{SupportsReasoning: false, ExtraInfo: levels("low")}, {SupportsReasoning: true, ExtraInfo: levels("low")}}, []string{}},
+	}
+	for _, c := range cases {
+		got, _ := ModelGroupRow("g", c.group)["supported_reasoning_efforts"].([]string)
+		if (got == nil) != (c.want == nil) || !slices.Equal(got, c.want) {
+			t.Errorf("%s: %#v, 기대 %#v", c.name, ModelGroupRow("g", c.group)["supported_reasoning_efforts"], c.want)
+		}
 	}
 }

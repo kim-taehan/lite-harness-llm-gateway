@@ -149,6 +149,8 @@
   "models.maxOutput": "Max output tokens",
   "models.features": "Features",
   "models.reasoning": "Reasoning",
+  "models.reasoningEfforts": "Accepted reasoning efforts",
+  "models.reasoningEffortsHint": "Pick only the reasoning_effort values the upstream model accepts. The desktop app offers the picked levels; with none picked it uses the default effort only.",
   "models.vision": "Vision",
   "models.price": "Price per 1M tokens",
   "models.priceValue": "in {input} · out {output}",

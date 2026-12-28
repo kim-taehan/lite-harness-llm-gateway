@@ -199,6 +199,37 @@ func TestModels_ShowsOnlyAllowedModelsAndGroupInfo(t *testing.T) {
 	}
 }
 
+// 데스크탑은 Thinking 모델이 받는 추론 강도를 /model_group/info 의 supported_reasoning_efforts 로 읽는다.
+// 관리자는 litellm 처럼 model_info.reasoning_effort_levels 로 정한다
+func TestModelGroupInfo_SupportedReasoningEffortsFromModelInfo(t *testing.T) {
+	api := newAPI(t)
+	api.ok("POST", "/model/new", map[string]any{"model_name": "think", "litellm_params": map[string]any{"model": "ollama/think", "api_base": "http://127.0.0.1:1"},
+		"model_info": map[string]any{"supports_reasoning": true, "reasoning_effort_levels": []string{"xhigh", "low"}}})
+	api.ok("POST", "/model/new", map[string]any{"model_name": "plain", "litellm_params": map[string]any{"model": "ollama/plain", "api_base": "http://127.0.0.1:1"}})
+
+	rows := map[string]map[string]any{}
+	for _, r := range api.ok("GET", "/model_group/info", nil)["data"].([]any) {
+		row := r.(map[string]any)
+		rows[row["model_group"].(string)] = row
+	}
+	if got := fmt.Sprint(rows["think"]["supported_reasoning_efforts"]); got != "[low xhigh]" {
+		t.Errorf("think = %s", got)
+	}
+	// 추론을 끈 모델은 litellm 의 supports_reasoning=false 처럼 빈 목록이다
+	if efforts, _ := rows["plain"]["supported_reasoning_efforts"].([]any); efforts == nil || len(efforts) != 0 {
+		t.Errorf("plain = %v", rows["plain"]["supported_reasoning_efforts"])
+	}
+	// 관리 응답에는 정한 값이 그대로 남아 다시 수정할 수 있다
+	models := api.ok("GET", "/v2/model/info", nil)["data"].([]any)
+	for _, m := range models {
+		if mm := m.(map[string]any); mm["model_name"] == "think" {
+			if got := fmt.Sprint(mm["model_info"].(map[string]any)["reasoning_effort_levels"]); got != "[xhigh low]" {
+				t.Errorf("관리 응답 reasoning_effort_levels = %s", got)
+			}
+		}
+	}
+}
+
 // litellm 처럼 목록과 단건이 같은 모델 객체(mode·가장 넓은 토큰 한도)를 주고, 단건만 owned_by 가 프로바이더다
 func TestModels_ObjectCarriesModeAndWidestLimitsAndSingleLookup(t *testing.T) {
 	api := newAPI(t)
