@@ -45,6 +45,9 @@ func (h *Handlers) Routes() []core.Route {
 		{Method: http.MethodPost, Path: "/chat/completions", Access: any, Handler: h.proxy(apiChat)},
 		{Method: http.MethodPost, Path: "/v1/responses", Access: any, Handler: h.proxy(apiResponses)},
 		{Method: http.MethodPost, Path: "/responses", Access: any, Handler: h.proxy(apiResponses)},
+		// Anthropic Messages 는 litellm 처럼 /v1 경로만 연다
+		{Method: http.MethodPost, Path: "/v1/messages", Access: any, Handler: h.messages},
+		{Method: http.MethodPost, Path: "/v1/messages/count_tokens", Access: any, Handler: h.countTokens},
 		{Method: http.MethodPost, Path: "/v1/embeddings", Access: any, Handler: h.proxy(apiEmbeddings)},
 		{Method: http.MethodPost, Path: "/embeddings", Access: any, Handler: h.proxy(apiEmbeddings)},
 		{Method: http.MethodGet, Path: "/v1/models", Access: any, Handler: h.models},

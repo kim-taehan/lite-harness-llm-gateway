@@ -47,6 +47,31 @@ func fakeOllama(t *testing.T) (*httptest.Server, *upstreamLog) {
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{"object":"list","model":"%s","data":[{"object":"embedding","index":0,"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":3,"total_tokens":3}}`, body["model"])
 			return
+		case "/v1/messages/count_tokens":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"input_tokens":21}`)
+			return
+		case "/v1/messages":
+			if body["max_tokens"] == nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: Field required"}}`)
+				return
+			}
+			if stream, _ := body["stream"].(bool); !stream {
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"id":"msg1","type":"message","role":"assistant","model":"%s","content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn","usage":{"input_tokens":9,"output_tokens":2}}`, body["model"])
+				return
+			}
+			// vLLM 처럼 입력 토큰은 message_start 에, 출력 토큰은 message_delta 에 싣는다
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"%s\",\"content\":[],\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n", body["model"])
+			for _, word := range []string{"Hel", "lo"} {
+				fmt.Fprintf(w, "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"%s\"}}\n\n", word)
+			}
+			fmt.Fprint(w, "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n")
+			fmt.Fprint(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+			return
 		case "/v1/responses":
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprintf(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"%s\",\"status\":\"in_progress\"}}\n\n", body["model"])
@@ -321,5 +346,134 @@ func TestResponsesAndEmbeddings_RelayAndRecordUsage(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("사용량(responses 4+1, embeddings 3+0) = %v", got)
+	}
+}
+
+// postWithKey 는 Anthropic 클라이언트처럼 x-api-key 헤더로 보낸다
+func postWithKey(h http.Handler, path, key, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", path, strings.NewReader(body))
+	req.Header.Set("x-api-key", key)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestMessages_RelaysAnthropicStreamAndRecordsInputAndOutputTokens(t *testing.T) {
+	upstream, received := fakeOllama(t)
+	h, _, pool := testGateway(t)
+	api := apiClient{t: t, h: h}
+	api.ok("POST", "/model/new", map[string]any{"model_name": "claude-local", "litellm_params": map[string]any{"model": "hosted_vllm/qwen-big", "api_base": upstream.URL}})
+	key := api.ok("POST", "/key/generate", map[string]any{"models": []string{"claude-local"}})["key"].(string)
+
+	rec := postWithKey(h, "/v1/messages", key, `{"model":"claude-local","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	body := rec.Body.String()
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("%d %v\n%s", rec.Code, rec.Header(), body)
+	}
+	if strings.Contains(body, "qwen-big") || !strings.Contains(body, `"model":"claude-local"`) || !strings.Contains(body, "event: message_stop") {
+		t.Errorf("message_start 의 model 을 되돌리고 이벤트를 그대로 흘려야 한다:\n%s", body)
+	}
+	sent := received.all()[0]
+	if sent["model"] != "qwen-big" || sent["stream_options"] != nil {
+		t.Errorf("업스트림 요청 = %v (업스트림 이름, stream_options 없이 그대로)", sent)
+	}
+	var prompt, completion int
+	eventually(func() bool {
+		return pool.QueryRow(t.Context(), "SELECT prompt_tokens, completion_tokens FROM request_log").Scan(&prompt, &completion) == nil
+	})
+	if prompt != 12 || completion != 5 {
+		t.Errorf("사용량 = %d+%d, message_start 의 입력 12 와 message_delta 의 출력 5 를 함께 남겨야 한다", prompt, completion)
+	}
+}
+
+func TestMessages_NonStreamRewritesModelAndKeepsUsage(t *testing.T) {
+	upstream, _ := fakeOllama(t)
+	h, _, _ := testGateway(t)
+	api := apiClient{t: t, h: h}
+	api.ok("POST", "/model/new", map[string]any{"model_name": "claude-local", "litellm_params": map[string]any{"model": "hosted_vllm/qwen-big", "api_base": upstream.URL}})
+
+	rec := postWithKey(h, "/v1/messages", testMasterKey, `{"model":"claude-local","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	var got map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &got)
+	if rec.Code != 200 || got["model"] != "claude-local" || got["type"] != "message" || got["usage"] == nil {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+// litellm 처럼 핸들러 안에서 난 오류는 Anthropic 모양이고, 인증 실패는 그 앞에서 끝나 OpenAI 모양 그대로다
+func TestMessages_ErrorsUseAnthropicShapeAfterAuthentication(t *testing.T) {
+	upstream, _ := fakeOllama(t)
+	h, _, _ := testGateway(t)
+	api := apiClient{t: t, h: h}
+	api.ok("POST", "/model/new", map[string]any{"model_name": "claude-local", "litellm_params": map[string]any{"model": "hosted_vllm/qwen-big", "api_base": upstream.URL}})
+
+	anthropicError := func(rec *httptest.ResponseRecorder) map[string]any {
+		var got map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &got)
+		inner, _ := got["error"].(map[string]any)
+		if got["type"] != "error" || inner == nil {
+			t.Errorf("Anthropic 오류 모양이 아니다: %d %s", rec.Code, rec.Body)
+			return map[string]any{}
+		}
+		return inner
+	}
+
+	rec := postWithKey(h, "/v1/messages", testMasterKey, `{"model":"nope","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`)
+	if e := anthropicError(rec); rec.Code != 400 || e["type"] != "invalid_request_error" || !strings.Contains(fmt.Sprint(e["message"]), "Invalid model name passed in model=nope") {
+		t.Errorf("없는 모델: %d %v", rec.Code, e)
+	}
+
+	rec = postWithKey(h, "/v1/messages", testMasterKey, `{"model":"claude-local","messages":[{"role":"user","content":"hi"}]}`)
+	if e := anthropicError(rec); rec.Code != 400 || e["message"] != "max_tokens: Field required" {
+		t.Errorf("업스트림의 Anthropic 오류는 그대로 넘겨야 한다: %d %v", rec.Code, e)
+	}
+
+	rec = postWithKey(h, "/v1/messages", "sk-wrong", `{"model":"claude-local","max_tokens":8,"messages":[]}`)
+	var unauthorized map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &unauthorized)
+	if rec.Code != 401 || unauthorized["type"] == "error" || unauthorized["error"] == nil {
+		t.Errorf("인증 실패는 OpenAI 모양 그대로: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestMessagesCountTokens_AsksUpstreamWithoutRecordingUsage(t *testing.T) {
+	upstream, received := fakeOllama(t)
+	h, _, pool := testGateway(t)
+	api := apiClient{t: t, h: h}
+	api.ok("POST", "/model/new", map[string]any{"model_name": "claude-local", "litellm_params": map[string]any{"model": "hosted_vllm/qwen-big", "api_base": upstream.URL}})
+
+	rec := postWithKey(h, "/v1/messages/count_tokens", testMasterKey, `{"model":"claude-local","messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != `{"input_tokens":21}` {
+		t.Errorf("%d %s", rec.Code, rec.Body)
+	}
+	if sent := received.all()[0]; sent["model"] != "qwen-big" {
+		t.Errorf("업스트림 이름으로 보내야 한다: %v", sent)
+	}
+
+	rec = postWithKey(h, "/v1/messages/count_tokens", testMasterKey, `{"model":"claude-local"}`)
+	if rec.Code != 400 || !strings.Contains(rec.Body.String(), `"message":"messages parameter is required"`) || !strings.Contains(rec.Body.String(), `"type":"error"`) {
+		t.Errorf("messages 없음: %d %s", rec.Code, rec.Body)
+	}
+
+	// 기록은 배치로 늦게 쓰이므로, 뒤에 진짜 요청 하나를 보내 그것만 남는지 본다
+	postWithKey(h, "/v1/messages", testMasterKey, `{"model":"claude-local","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}`)
+	var paths []string
+	eventually(func() bool {
+		rows, err := pool.Query(t.Context(), "SELECT prompt_tokens FROM request_log")
+		if err != nil {
+			return false
+		}
+		defer rows.Close()
+		paths = nil
+		for rows.Next() {
+			var p int
+			_ = rows.Scan(&p)
+			paths = append(paths, fmt.Sprint(p))
+		}
+		return len(paths) > 0
+	})
+	if len(paths) != 1 || paths[0] != "9" {
+		t.Errorf("count_tokens 는 사용량을 남기지 않는다(메시지 요청의 입력 9 하나만 있어야 한다): %v", paths)
 	}
 }
