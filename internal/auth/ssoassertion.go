@@ -171,9 +171,10 @@ func (l *Login) idpReauthCallback(w http.ResponseWriter, r *http.Request) {
 // 가상 키·마스터 키로는 받지 못한다: 가상 키는 스크립트에 오래 박혀 쓰여, 새면 사내 API 까지 열린다
 func (l *Login) idpToken(w http.ResponseWriter, r *http.Request) {
 	p, _ := PrincipalFrom(r.Context())
-	// 비밀번호 로그인 키에는 주지 않는다. 관리자가 SSO 사용자의 비밀번호를 정해 그 사람의 IdP 토큰을 받는 길을 막는다
+	// 비밀번호 로그인 키에는 주지 않는다. 관리자가 SSO 사용자의 비밀번호를 정해 그 사람의 IdP 토큰을 받는 길을 막는다.
+	// type 을 따로 둔다: 가드도 계정 정지·팀 제외·IP 같은 까닭으로 403 을 주는데, 앱은 이 경우에만 "SSO 로 다시 로그인" 을 안내한다(desktop #2943)
 	if p.LoginMethod != uiMethodSSO {
-		core.ProxyError{Status: http.StatusForbidden, Type: "auth_error", Param: "None",
+		core.ProxyError{Status: http.StatusForbidden, Type: "sso_login_required", Param: "None",
 			Message: "The IdP token is only available to an SSO login session. Sign in with SSO from the app."}.Write(w)
 		return
 	}

@@ -73,7 +73,7 @@ func TestSSOIdPToken_AppGetsFreshIdPTokenAndStoredValueIsSealed(t *testing.T) {
 
 	// 같은 사람의 가상 키로는 받지 못한다
 	virtual := api.ok("POST", "/key/generate", map[string]any{"user_id": "kim@corp.local"})["key"].(string)
-	if rec := b.do("POST", "/gateway/sso/idp_token", nil, map[string]string{"Authorization": "Bearer " + virtual}); rec.Code != 403 {
+	if rec := b.do("POST", "/gateway/sso/idp_token", nil, map[string]string{"Authorization": "Bearer " + virtual}); rec.Code != 403 || jsonOf(t, rec)["error"].(map[string]any)["type"] != "sso_login_required" {
 		t.Errorf("가상 키: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -159,7 +159,7 @@ func TestSSOIdPToken_RefusedToPasswordLoginKeyOfSSOUser(t *testing.T) {
 	api.ok("POST", "/user/update", map[string]any{"user_id": "kim@corp.local", "password": "Admin-set-2026"})
 	changeOwnPassword(t, b, "kim@corp.local", "Admin-set-2026", "Kim-own-pass-1")
 	desktop := map[string]string{"Authorization": "Bearer " + cliPasswordLoginKey(t, b, "kim@corp.local", "Kim-own-pass-1")}
-	if rec := b.do("POST", "/gateway/sso/idp_token", nil, desktop); rec.Code != 403 {
+	if rec := b.do("POST", "/gateway/sso/idp_token", nil, desktop); rec.Code != 403 || jsonOf(t, rec)["error"].(map[string]any)["type"] != "sso_login_required" {
 		t.Errorf("비밀번호 로그인 데스크탑 키: %d %s", rec.Code, rec.Body.String())
 	}
 }
