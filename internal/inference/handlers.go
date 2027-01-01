@@ -18,7 +18,7 @@ import (
 // Handlers 는 OpenAI 표준 추론 라우트다. 클라이언트는 주소와 키만 바꾼다(설계 1장)
 type Handlers struct {
 	deployments *Deployments
-	upstream    *http.Client // 연결·응답 헤더 타임아웃을 정한 클라이언트(설계 4장: connect 5s, read 300s). 스트림 전체 시간은 막지 않는다
+	upstream    *http.Client // 연결·응답 헤더 타임아웃을 정한 클라이언트(설계 4장: connect 5s, 응답 헤더 300s). 스트림 전체 시간은 막지 않는다
 	usage       usageSink
 	gate        *limits.Gate
 	guardrails  *Guardrails
@@ -29,12 +29,14 @@ type Handlers struct {
 	wait        func(context.Context, time.Duration) error
 	now         func() time.Time
 	logger      *slog.Logger
+	// streamIdleLimit 은 스트림 도중 업스트림의 침묵을 기다리는 시간이다(streamend.go)
+	streamIdleLimit time.Duration
 }
 
 func NewHandlers(deployments *Deployments, upstream *http.Client, usage usageSink, gate *limits.Gate, guardrails *Guardrails, bodyLog *limits.BodyLogging, router *RouterConfig,
 	inflight inflightCounter, now func() time.Time, logger *slog.Logger) *Handlers {
 	return &Handlers{deployments: deployments, upstream: upstream, usage: usage, gate: gate, guardrails: guardrails, bodyLog: bodyLog, router: router,
-		cooldowns: NewCooldowns(now), inflight: inflight, wait: waitFor, now: now, logger: logger}
+		cooldowns: NewCooldowns(now), inflight: inflight, wait: waitFor, now: now, logger: logger, streamIdleLimit: streamIdleLimit}
 }
 
 // Routes 는 추론 라우트다. litellm 은 LLM API 라우트를 역할과 무관하게 연다(키만 맞으면). 모델 권한은 핸들러가 본다

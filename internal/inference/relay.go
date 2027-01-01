@@ -35,6 +35,7 @@ type exchange struct {
 	firstToken         *time.Time
 	chunks             int // 내용이 있는 청크 수. usage 를 받기 전에 끊기면 이것으로 어림한다
 	usage              *upstreamUsage
+	progress           streamProgress // 스트림이 제대로 끝났는지(streamend.go)
 	status             string
 	httpStatus         int
 	errorCode          string
@@ -107,7 +108,7 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 	body, api, permit := req.body, req.api, req.permit
 	p, _ := auth.PrincipalFrom(r.Context())
 	x := &exchange{requestID: core.NewUUID(), started: h.now(), principal: p, model: req.requested, status: "success", httpStatus: 200, permit: permit,
-		sessionID: req.sessionID}
+		sessionID: req.sessionID, progress: newStreamProgress(api, body)}
 	// litellm 과 같은 이름의 요청 ID 헤더(설계 11.3)
 	w.Header().Set("x-litellm-call-id", x.requestID)
 	for name, value := range permit.Headers() {
@@ -285,7 +286,7 @@ func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *htt
 	startSSE(w)
 	out := newSSEWriter(w)
 
-	next, stop := streamReader(resp.Body, keepalive)
+	next, stop := streamReader(&idleLimitedBody{body: resp.Body, limit: h.streamIdleLimit}, keepalive)
 	defer stop()
 	for {
 		line, idle, err := next()
@@ -296,12 +297,19 @@ func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *htt
 			}
 			continue
 		}
+		if err != nil && !wholeLine(line) {
+			line = nil // 줄 가운데서 끊겼다. 잘린 JSON 을 보내면 클라이언트가 뒤의 오류 이벤트 대신 파싱 오류를 본다
+		}
 		if len(line) > 0 {
 			fixed, keep, blocked := h.streamLine(line, x, clientWantsUsage, guard)
 			if blocked != nil {
 				h.blockStream(w, x, blocked)
 				out.flush()
 				return // defer 가 업스트림 본문을 닫아 업스트림도 끊긴다
+			}
+			if x.progress.closing && x.progress.empty() {
+				h.failStream(out, x, streamEmpty, err) // 끝 표시를 보내면 클라이언트가 빈 답을 정상으로 받는다
+				return
 			}
 			if !keep {
 				out.drop()
@@ -311,14 +319,18 @@ func (h *Handlers) relayStream(w http.ResponseWriter, r *http.Request, resp *htt
 			}
 		}
 		if err != nil {
-			switch {
-			case r.Context().Err() != nil:
+			if r.Context().Err() != nil {
 				x.cancel()
-			case !errors.Is(err, io.EOF):
-				h.logger.Warn("업스트림 스트림이 중간에 끊겼다", "err", err)
+				return
+			}
+			if failure := x.progress.failureAtEnd(err); failure != nil {
+				h.failStream(out, x, *failure, err)
+				return
+			}
+			if x.progress.failed {
 				x.fail(502, "upstream_error")
 			}
-			out.flush()
+			out.end()
 			return
 		}
 	}
@@ -332,6 +344,8 @@ type sseWriter struct {
 	skipBlank bool // 바로 앞 이벤트를 걸러 냈다. 그 이벤트의 끝 빈 줄도 보내지 않는다
 	// atBoundary 는 마지막으로 쓴 줄이 이벤트 끝이라는 뜻이다. ping 을 이벤트 한가운데 끼우지 않는다
 	atBoundary bool
+	// event 는 아직 보내지 않은 "event:" 줄이다. data 줄과 함께 보내야, 그 이벤트를 오류로 바꿀 때 이름만 먼저 나가 있지 않다
+	event []byte
 }
 
 func newSSEWriter(w http.ResponseWriter) *sseWriter {
@@ -339,7 +353,7 @@ func newSSEWriter(w http.ResponseWriter) *sseWriter {
 }
 
 // drop 은 지금 이벤트를 보내지 않는다고 표시한다
-func (s *sseWriter) drop() { s.skipBlank = true }
+func (s *sseWriter) drop() { s.skipBlank, s.event = true, nil }
 
 // write 는 한 줄을 쓴다. 쓰기 오류는 클라이언트가 끊었다는 뜻이다
 func (s *sseWriter) write(line []byte) error {
@@ -349,6 +363,13 @@ func (s *sseWriter) write(line []byte) error {
 		if blank {
 			return nil
 		}
+	}
+	if bytes.HasPrefix(line, []byte("event:")) {
+		s.event = append(s.event, line...)
+		return nil
+	}
+	if len(s.event) > 0 {
+		line, s.event = append(s.event, line...), nil
 	}
 	if _, err := s.w.Write(line); err != nil {
 		return err
@@ -372,6 +393,22 @@ func (s *sseWriter) ping() error {
 	return nil
 }
 
+// end 는 스트림을 끝낸다. 업스트림이 마지막 이벤트의 빈 줄을 빼먹었으면 채운다. 빈 줄이 없으면 클라이언트가 그 이벤트를 버린다
+func (s *sseWriter) end() {
+	if !s.atBoundary {
+		_, _ = s.w.Write([]byte("\n")) // 마지막 쓰기다. 실패는 클라이언트가 끊은 것이라 할 일이 없다
+	}
+	s.flush()
+}
+
+// replaceEvent 는 보내다 만 이벤트를 닫고 frames 로 스트림을 끝낸다
+func (s *sseWriter) replaceEvent(frames []byte) {
+	s.event = nil
+	s.end()
+	_, _ = s.w.Write(frames) // 마지막 쓰기다. 실패는 클라이언트가 끊은 것이라 할 일이 없다
+	s.flush()
+}
+
 func (s *sseWriter) flush() {
 	_ = s.flusher.Flush() // 내보내기 실패는 클라이언트가 끊은 것이고, 다음 쓰기가 오류로 알린다
 }
@@ -379,11 +416,14 @@ func (s *sseWriter) flush() {
 // streamLine 은 SSE 한 줄을 고친다: model 을 요청 이름으로, usage 를 기록하고, guard 가 있으면 모델이 쓴 글을 가린다.
 // keep=false 면 보내지 않는다(클라이언트가 원하지 않은 usage 청크). 가드레일이 막으면 BlockedError 다
 func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, guard *streamGuard) ([]byte, bool, *BlockedError) {
-	payload, ok := bytes.CutPrefix(line, []byte("data: "))
-	if !ok || bytes.HasPrefix(payload, []byte("[DONE]")) {
+	payload, ok := dataOf(line)
+	if !ok {
 		return line, true, nil
 	}
-	payload = bytes.TrimRight(payload, "\r\n")
+	x.progress.observe(payload)
+	if isDone(payload) {
+		return []byte("data: [DONE]\n"), true, nil
+	}
 	var chunk struct {
 		Choices  []json.RawMessage `json:"choices"`
 		Usage    *upstreamUsage    `json:"usage"`
@@ -427,6 +467,21 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, g
 		}
 	}
 	return append(append([]byte("data: "), withModel(payload, x.model)...), '\n'), true, nil
+}
+
+// dataOf 는 SSE data 줄의 값이다. "data:" 뒤 공백은 있어도 없어도 된다(SSE 표준)
+func dataOf(line []byte) (payload []byte, ok bool) {
+	payload, ok = bytes.CutPrefix(line, []byte("data:"))
+	return bytes.TrimRight(bytes.TrimPrefix(payload, []byte(" ")), "\r\n"), ok
+}
+
+// wholeLine 은 줄바꿈까지 왔거나, 줄바꿈만 빠지고 값은 온전한 줄이다
+func wholeLine(line []byte) bool {
+	if bytes.HasSuffix(line, []byte("\n")) {
+		return true
+	}
+	payload, ok := dataOf(line)
+	return ok && (isDone(payload) || json.Valid(payload))
 }
 
 // blockStream 은 가드레일이 스트림 도중에 막았을 때다. 응답은 이미 200 으로 열렸으므로 litellm 처럼 오류를 이벤트로 보내고 끝낸다.
