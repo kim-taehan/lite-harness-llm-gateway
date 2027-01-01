@@ -85,7 +85,8 @@ func startContainer() (func(), error) {
 		return nil, fmt.Errorf("docker run: %w", err)
 	}
 	id := strings.TrimSpace(string(out))
-	stop := func() { _ = exec.Command(docker, "rm", "-f", id).Run() }
+	// -v 가 없으면 --rm 으로 띄웠어도 이름 없는 데이터 볼륨(약 57MB)이 시험 때마다 남는다
+	stop := func() { _ = exec.Command(docker, "rm", "-f", "-v", id).Run() }
 	portOut, err := exec.Command(docker, "port", id, "5432/tcp").Output()
 	if err != nil {
 		stop()
