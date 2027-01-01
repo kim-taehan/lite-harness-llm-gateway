@@ -20,6 +20,8 @@ type Metrics struct {
 	Spend               float64
 	PromptTokens        int64
 	CompletionTokens    int64
+	CacheReadTokens     int64 // PromptTokens 에 들어 있다
+	CacheCreationTokens int64 // PromptTokens 에 들어 있다
 	SuccessfulRequests  int64
 	FailedRequests      int64
 	TotalResponseTimeMS int64
@@ -31,6 +33,8 @@ func (m *Metrics) Add(o Metrics) {
 	m.Spend += o.Spend
 	m.PromptTokens += o.PromptTokens
 	m.CompletionTokens += o.CompletionTokens
+	m.CacheReadTokens += o.CacheReadTokens
+	m.CacheCreationTokens += o.CacheCreationTokens
 	m.SuccessfulRequests += o.SuccessfulRequests
 	m.FailedRequests += o.FailedRequests
 	m.TotalResponseTimeMS += o.TotalResponseTimeMS
@@ -93,6 +97,8 @@ type LogRow struct {
 	DeploymentID     *string
 	PromptTokens     int64
 	CompletionTokens int64
+	CacheReadTokens  int64 // PromptTokens 에 들어 있다
+	ReasoningTokens  int64 // CompletionTokens 에 들어 있다
 	Cost             float64
 	Status           string
 	LatencyMS        int64

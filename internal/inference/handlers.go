@@ -289,6 +289,7 @@ func ModelGroupRow(name string, group []Deployment) map[string]any {
 		"max_output_tokens":                   first.MaxOutputTokens,
 		"input_cost_per_token":                first.InputCostPerToken,
 		"output_cost_per_token":               first.OutputCostPerToken,
+		"cache_read_input_token_cost":         first.CacheReadCostPerToken,
 		"mode":                                mode,
 		"tpm":                                 nil,
 		"rpm":                                 nil,

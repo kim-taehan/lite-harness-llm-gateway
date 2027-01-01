@@ -62,6 +62,28 @@ func TestModels_DashboardTableEditAndPause(t *testing.T) {
 	}
 }
 
+// 모델 화면은 단가가 null 이면 미설정 경고를 보이고 0 이면 무료로 본다. 둘이 저장·조회를 거쳐도 섞이면 안 된다
+func TestModels_UnsetPriceStaysDistinctFromZero(t *testing.T) {
+	upstream, _ := fakeOllama(t)
+	api := newAPI(t)
+	price := func() (any, any) {
+		t.Helper()
+		info := api.ok("GET", "/v2/model/info", nil)["data"].([]any)[0].(map[string]any)["model_info"].(map[string]any)
+		return info["input_cost_per_token"], info["output_cost_per_token"]
+	}
+	created := api.ok("POST", "/model/new", map[string]any{"model_name": "m1",
+		"litellm_params": map[string]any{"model": "ollama/x", "api_base": upstream.URL},
+		"model_info":     map[string]any{"input_cost_per_token": nil, "output_cost_per_token": 0}})
+	if in, out := price(); in != nil || out != 0.0 {
+		t.Errorf("등록 뒤 단가 = %v, %v, null 과 0 이어야 한다", in, out)
+	}
+	id := created["model_info"].(map[string]any)["id"].(string)
+	api.ok("PATCH", "/model/"+id+"/update", map[string]any{"model_info": map[string]any{"input_cost_per_token": 0, "output_cost_per_token": nil}})
+	if in, out := price(); in != 0.0 || out != nil {
+		t.Errorf("수정 뒤 단가 = %v, %v, 0 과 null 이어야 한다", in, out)
+	}
+}
+
 // 구식 경로: GET /model/info 는 /v1/model/info 와 같고, POST /model/update 는 litellm_params 만 합친다(null 은 있던 값을 둔다)
 func TestModels_LegacyInfoAndUpdate(t *testing.T) {
 	upstream, _ := fakeOllama(t)

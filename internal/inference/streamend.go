@@ -41,6 +41,7 @@ func (b *idleLimitedBody) Close() error { return b.body.Close() }
 type streamProgress struct {
 	api           upstreamAPI
 	stopRequested bool // 요청에 stop 문자열이 있다. 첫 글자부터 걸리면 빈 답이 정상이다
+	started       bool // 오류가 아닌 이벤트를 받았다. 업스트림이 입력을 처리했다는 뜻이다
 	output        bool // 글·추론·도구 호출이 하나라도 왔다
 	finished      bool // 모델이 답을 끝냈다고 알렸다(finish_reason·종료 이벤트)
 	natural       bool // 그 이유가 길이 제한·필터가 아니라 스스로 끝낸 것이다
@@ -87,32 +88,25 @@ type streamEvent struct {
 	} `json:"response"`
 }
 
-// observe 는 이벤트 하나(data: 뒤의 값)를 본다
-func (p *streamProgress) observe(payload []byte) {
+// observe 는 이벤트 하나(data: 뒤의 값)를 본다. 이 이벤트가 글·추론·도구 호출 조각을 실었으면 true 다
+func (p *streamProgress) observe(payload []byte) (output bool) {
 	if isDone(payload) {
 		p.finished, p.closing = true, true
-		return
+		return false
 	}
 	var e streamEvent
 	_ = json.Unmarshal(payload, &e) // 모르는 모양의 칸이 있어도 읽은 만큼으로 판단한다
 	if hasValue(e.Error) || e.Type == "error" || e.Type == "response.failed" {
 		p.failed = true
-		return
+		return false
 	}
+	p.started = true
 	for _, choice := range e.Choices {
-		for field, value := range choice.Delta {
-			p.output = p.output || (field != "role" && hasValue(value))
-		}
 		p.finish(choice.FinishReason, "stop")
 	}
 	switch {
 	case strings.HasPrefix(e.Type, "response."):
 		p.observeResponse(e)
-	case e.Type == "content_block_start":
-		// 글·생각 블록은 빈 채로 열리고 내용은 delta 로 온다. 도구 블록은 인자가 없으면 이것이 전부다
-		p.output = p.output || (e.ContentBlock.Type != "text" && e.ContentBlock.Type != "thinking")
-	case e.Type == "content_block_delta":
-		p.output = true
 	case e.Type == "message_delta":
 		var delta struct {
 			StopReason string `json:"stop_reason"`
@@ -122,6 +116,28 @@ func (p *streamProgress) observe(payload []byte) {
 	case e.Type == "message_stop":
 		p.finished, p.closing = true, true
 	}
+	output = e.hasOutput()
+	p.output = p.output || output
+	return output
+}
+
+// hasOutput 은 이벤트가 모델이 낸 글·추론·도구 호출 조각을 실었다는 뜻이다
+func (e streamEvent) hasOutput() bool {
+	for _, choice := range e.Choices {
+		for field, value := range choice.Delta {
+			if field != "role" && hasValue(value) {
+				return true
+			}
+		}
+	}
+	switch {
+	case strings.HasPrefix(e.Type, "response."):
+		return hasValue(e.Delta)
+	case e.Type == "content_block_start":
+		// 글·생각 블록은 빈 채로 열리고 내용은 delta 로 온다. 도구 블록은 인자가 없으면 이것이 전부다
+		return e.ContentBlock.Type != "text" && e.ContentBlock.Type != "thinking"
+	}
+	return e.Type == "content_block_delta"
 }
 
 func (p *streamProgress) observeResponse(e streamEvent) {
@@ -134,7 +150,7 @@ func (p *streamProgress) observeResponse(e streamEvent) {
 	if at, err := e.Response.CreatedAt.Float64(); err == nil {
 		p.createdAt = int64(at)
 	}
-	p.output = p.output || hasValue(e.Delta) || len(e.Response.Output) > 0
+	p.output = p.output || len(e.Response.Output) > 0
 	switch e.Type {
 	case "response.completed":
 		p.finished, p.natural, p.closing = true, true, true

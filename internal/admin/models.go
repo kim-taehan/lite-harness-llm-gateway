@@ -62,6 +62,8 @@ func applyModelInfo(d *inference.Deployment, info, extraInfo map[string]any) (er
 			d.InputCostPerToken, ok = floatPtr(v)
 		case "output_cost_per_token":
 			d.OutputCostPerToken, ok = floatPtr(v)
+		case "cache_read_input_token_cost":
+			d.CacheReadCostPerToken, ok = floatPtr(v)
 		case "blocked":
 			d.Active = v != true
 		default:
@@ -125,6 +127,8 @@ func applyModelParams(d *inference.Deployment, params, extraParams map[string]an
 			d.InputCostPerToken, ok = floatPtr(v)
 		case "output_cost_per_token":
 			d.OutputCostPerToken, ok = floatPtr(v)
+		case "cache_read_input_token_cost":
+			d.CacheReadCostPerToken, ok = floatPtr(v)
 		default:
 			if !slices.Contains(secretParamKeys, k) {
 				setExtra(extraParams, k, v)
@@ -197,8 +201,8 @@ func (h *platformHandlers) createModel(w http.ResponseWriter, r *http.Request) {
 	created, err := h.deployments.Create(r.Context(), inference.NewDeployment{
 		ID: &id, ModelName: *req.ModelName, Provider: d.Provider, BaseURL: d.BaseURL, UpstreamModel: d.UpstreamModel, Weight: d.Weight,
 		MaxInputTokens: d.MaxInputTokens, MaxOutputTokens: d.MaxOutputTokens, SupportsReasoning: d.SupportsReasoning,
-		InputCostPerToken: d.InputCostPerToken, OutputCostPerToken: d.OutputCostPerToken, ExtraParams: d.ExtraParams, ExtraInfo: d.ExtraInfo,
-		APIKey: d.NewAPIKey,
+		InputCostPerToken: d.InputCostPerToken, OutputCostPerToken: d.OutputCostPerToken, CacheReadCostPerToken: d.CacheReadCostPerToken,
+		ExtraParams: d.ExtraParams, ExtraInfo: d.ExtraInfo, APIKey: d.NewAPIKey,
 	})
 	switch {
 	case err == nil:
@@ -447,20 +451,21 @@ func deploymentRow(d inference.Deployment) row {
 	info := row{}
 	maps.Copy(info, d.ExtraInfo)
 	maps.Copy(info, row{
-		"id":                    d.ID,
-		"db_model":              true,
-		"blocked":               !d.Active,
-		"litellm_provider":      d.Provider,
-		"direct_access":         true,
-		"access_via_team_ids":   []string{},
-		"max_input_tokens":      d.MaxInputTokens,
-		"max_output_tokens":     d.MaxOutputTokens,
-		"max_tokens":            d.MaxOutputTokens,
-		"supports_reasoning":    d.SupportsReasoning,
-		"input_cost_per_token":  d.InputCostPerToken,
-		"output_cost_per_token": d.OutputCostPerToken,
-		"created_at":            d.CreatedAt.UTC(),
-		"updated_at":            d.UpdatedAt.UTC(),
+		"id":                          d.ID,
+		"db_model":                    true,
+		"blocked":                     !d.Active,
+		"litellm_provider":            d.Provider,
+		"direct_access":               true,
+		"access_via_team_ids":         []string{},
+		"max_input_tokens":            d.MaxInputTokens,
+		"max_output_tokens":           d.MaxOutputTokens,
+		"max_tokens":                  d.MaxOutputTokens,
+		"supports_reasoning":          d.SupportsReasoning,
+		"input_cost_per_token":        d.InputCostPerToken,
+		"output_cost_per_token":       d.OutputCostPerToken,
+		"cache_read_input_token_cost": d.CacheReadCostPerToken,
+		"created_at":                  d.CreatedAt.UTC(),
+		"updated_at":                  d.UpdatedAt.UTC(),
 	})
 	return row{"model_name": d.ModelName, "litellm_params": params, "model_info": info}
 }

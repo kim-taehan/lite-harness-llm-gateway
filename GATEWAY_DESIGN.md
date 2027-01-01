@@ -184,7 +184,7 @@ sequenceDiagram
 Claude Code 같은 Anthropic 클라이언트용이다. 인증(`x-api-key` 도 받는다)·모델 권한·한도·사용량 기록·가드레일·폴백은 위 표와 같은 경로를 탄다.
 - **litellm 과 다른 점(사용자 결정 2026-12-28)**: litellm 은 Ollama·vLLM 앞에서 Anthropic 요청을 Chat Completions 로 바꿔 보내고 응답을 되돌려 바꾼다(`anthropic/pass_through/adapters`, 약 4,200줄). 우리 업스트림(vLLM)은 `/v1/messages` 를 직접 받으므로 본문을 바꾸지 않고 업스트림의 `/v1/messages` 로 중계한다. 생각·도구 블록이 모델이 낸 그대로 나가고 변환에서 빠지는 칸이 없다. 대신 `/v1/messages` 를 받지 못하는 업스트림(옛 Ollama 등)에 둔 모델은 이 경로로 쓸 수 없다
 - 오류는 litellm 처럼 Anthropic 모양 `{"type":"error","error":{"type","message"}}` 이다. 상태로 type 을 정하고(400 `invalid_request_error`, 429 `rate_limit_error` …), 업스트림이 이미 그 모양으로 답했으면 그대로 넘긴다. 인증 실패는 핸들러 앞에서 끝나므로 litellm 처럼 OpenAI 모양 그대로다
-- 사용량: 스트림은 입력 토큰을 `message_start` 에서, 출력 토큰을 `message_delta` 에서 읽어 합친다
+- 사용량: 스트림은 입력 토큰을 `message_start` 에서, 출력 토큰을 `message_delta` 에서 읽어 합친다. Anthropic 의 `input_tokens` 는 캐시에서 읽은 것(`cache_read_input_tokens`)과 쓴 것(`cache_creation_input_tokens`)을 뺀 수라(vLLM 도 같다) 둘을 더해 `prompt_tokens` 로 남긴다. Chat·Responses 는 캐시가 이미 들어 있다
 - 스트림 도중 가드레일(응답 글 가리기)은 Chat Completions 만 한다. Messages 스트림은 Responses 처럼 요청 검사만 하고, 스트림이 아닌 응답은 응답 검사도 한다
 - `/v1/messages/count_tokens`: litellm 처럼 한도를 보지 않고 사용량도 남기지 않는다. litellm 은 토크나이저로 직접 세지만 우리는 업스트림의 `/v1/messages/count_tokens` 에 물어 그 모델의 토크나이저로 센다. 키가 그 모델을 쓸 수 있는지는 본다
 
@@ -192,7 +192,8 @@ Claude Code 같은 Anthropic 클라이언트용이다. 인증(`x-api-key` 도 �
 
 - 클라이언트가 끊으면 `r.Context()` 가 취소되고, 같은 ctx 로 만든 업스트림 요청(`http.NewRequestWithContext`)이 끊긴다. 업스트림 연결이 닫혀 Ollama 도 생성을 멈춘다
 - 정리는 `defer` 로 한다. 동시성 슬롯 반납과 부분 사용량 기록은 요청 ctx 가 이미 취소된 뒤에도 해야 하므로 `context.WithoutCancel(ctx)` 로 만든 ctx 로 한다(사용량 기록은 채널에 넣기만 하므로 ctx 가 필요 없다)
-- 부분 사용량: 업스트림 usage 청크를 받기 전에 끊겼으면 받은 청크로 추정하고 `usage_source=estimate` 로 남긴다. 상태는 499
+- 부분 사용량: 업스트림 usage 를 받기 전에 스트림이 끝났으면(클라이언트 취소 499, 업스트림 끊김 502·504) 추정하고 `usage_source=estimate` 로 남긴다. 출력은 내용이 있는 청크 수, 입력은 요청 본문의 글자 수(영문 4자·한글 1.5자에 1토큰, 그림·소리는 하나에 1,000토큰)다. 토크나이저는 두지 않는다. 한도와 비용에서 통째로 빠지지 않게 하는 어림값이다. 첫 이벤트를 받기 전에 끝난 요청은 추정하지 않는다
+- 첫 토큰 시각(`ttft_ms`)은 글·추론·도구 호출이 처음 온 때다. 내용 없이 먼저 오는 role 청크는 세지 않는다
 - 첫 청크 전 실패만 재시도·폴백한다(litellm 과 같은 규칙, 기본 2회, `docs/failover.md`). 첫 청크를 클라이언트에 보낸 뒤에는 재시도하지 않는다(응답이 섞인다)
 - 스트림 중간에 업스트림이 끊기면 오류 이벤트를 보내고 닫는다(`inference/streamend.go`). `request_log` 상태는 error 다. 종료 표시(`[DONE]`·`finish_reason`, Responses·Messages 의 종료 이벤트) 없이 연결만 정상으로 닫힌 것도 끊긴 것으로 본다. 모양은 litellm 과 같다: Chat 은 `data: {"error":…}`, Responses 는 `response.failed` 이벤트이고 둘 다 `[DONE]` 이 따른다. Messages 는 Anthropic `event: error` 다
 - 업스트림이 스트림 도중 600초 동안 아무것도 보내지 않으면 끊고 504(`upstream_stream_timeout`)로 끝낸다. 클라이언트가 느려서 못 읽는 시간은 세지 않는다. 멈춘 업스트림이 연결과 동시성 슬롯을 계속 붙잡지 않게 하려는 것이다
@@ -279,7 +280,7 @@ litellm 의 `frequency_penalty → repeat_penalty` 이름 바꾸기는 의미가
 조사에서 나온 사실이 설계를 바꾼다: **litellm 은 단가표에 없는 모델(Ollama 포함)의 비용을 0 으로 계산하고, 비용 0 인 모델은 예산 검사를 건너뛴다.** 폐쇄망에서는 $ 예산이 사실상 걸리지 않는다.
 
 - 한도 단위는 **토큰**(TPM·일일 토큰·기간 토큰)을 기본으로 둔다
-- $ 예산은 **배포(model_deployment)에 단가를 직접 넣은 모델에만** 적용한다. 단가가 없으면 비용 0 이고 토큰 한도만 걸린다. 가격표 자동 다운로드는 하지 않는다(번들 JSON 도 두지 않고 운영자 입력만)
+- $ 예산은 **배포(model_deployment)에 단가를 직접 넣은 모델에만** 적용한다. 단가가 없으면 비용 0 이고 토큰 한도만 걸린다. 가격표 자동 다운로드는 하지 않는다(번들 JSON 도 두지 않고 운영자 입력만). 캐시에서 읽은 입력은 `cache_read_input_token_cost` 로 계산하고, 비어 있으면 litellm 처럼 입력 단가를 쓴다. 입력·출력 단가가 비어 있는 모델은 모델 화면에 "단가 미설정" 경고가 보인다. 0 을 넣으면 무료로 정한 것이라 경고하지 않는다
 - 예산 확인은 `CounterStore` 의 카운터를 본다. 응답 직후 카운터를 올리고 DB 는 배치로 반영한다(litellm 도 같은 구조다). 카운터 채우기는 아래 규칙을 따른다
 - RPM·TPM 은 고정 윈도우. 카운터는 `CounterStore` 에 둔다
 - `CounterStore` 구현은 둘이다. 메모리(기본, 인스턴스 1개 전용)와 Redis(옵션, 여러 대). 설정으로 고르고, Redis 없이 여러 대를 띄우면 한도가 대수만큼 늘어나므로 지원하지 않는다
@@ -401,7 +402,7 @@ spend 는 `numeric` 으로 저장한다(litellm 은 Float). 스키마 변경은 
   - 로그의 키 별명·팀 이름은 요청 시점 값이 아니라 지금 값이다
   - 사용자 없는 키(서비스 계정)로 비관리자가 로그를 보면 litellm 은 전부 보여 주지만 우리는 아무것도 보여 주지 않는다
   - 클라이언트가 끊은 요청(취소)도 실패로 센다
-  - 태그·캐시·최종 사용자는 기록하지 않으므로 빈 값으로 내고, 그 값으로 거르면 빈 결과다.
+  - 태그·응답 캐시(`cache_hit`)·최종 사용자는 기록하지 않으므로 빈 값으로 내고, 그 값으로 거르면 빈 결과다.
   - 세션 id 는 litellm 과 같은 곳(`x-litellm-trace-id`·`x-litellm-session-id`·`x-*-session-id` 헤더, Anthropic `metadata.user_id`, 본문 `litellm_session_id`·`litellm_trace_id`·`metadata.session_id`·`metadata.trace_id`)에서 꺼낸다. 다른 점: 세션이 없으면 litellm 은 요청마다 새 uuid 를 넣지만 우리는 NULL 로 둔다(묶음 결과는 같다). `x-*-session-id` 가 여럿이면 litellm 은 헤더 순서로 고르지만 우리는 이름순으로 고르고 `*-parent-session-id` 는 뺀다. 200자를 넘는 값은 세션이 없는 것으로 본다. 본문은 저장을 켠 뒤의 요청만 로그 상세에 있다(`docs/security/request-body-logging.md`)
 - 비밀번호 정책(12자 이상, 대문자·소문자·숫자·특수 문자)은 litellm 과 같다. litellm 이 기본으로 켜는 유출 비밀번호 검사(haveibeenpwned 호출)는 폐쇄망이라 하지 않는다
 - 본인이 비밀번호를 바꾸면 그 사용자의 대시보드 세션이 지금 세션까지 모두 끊긴다(litellm 은 지금 세션은 남긴다). 세션을 DB 에 두지 않아 하나만 남길 수 없다

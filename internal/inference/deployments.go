@@ -28,6 +28,8 @@ type Deployment struct {
 	SupportsReasoning  bool
 	InputCostPerToken  *float64
 	OutputCostPerToken *float64
+	// CacheReadCostPerToken 은 캐시에서 읽은 입력 토큰의 단가다(litellm cache_read_input_token_cost). nil 이면 입력 단가를 쓴다
+	CacheReadCostPerToken *float64
 	// Active 가 거짓이면 일시정지다(litellm model_info.blocked). 라우팅에서 빠진다
 	Active bool
 	// 대시보드가 넣는 그 밖의 litellm_params·model_info 키. 우리는 해석하지 않고 그대로 돌려준다
@@ -44,20 +46,21 @@ type Deployment struct {
 
 // NewDeployment 는 등록할 배포다. ID 가 nil 이면 만든다
 type NewDeployment struct {
-	ID                 *string
-	ModelName          string
-	Provider           string
-	BaseURL            string
-	UpstreamModel      string
-	Weight             int
-	MaxInputTokens     *int64
-	MaxOutputTokens    *int64
-	SupportsReasoning  bool
-	InputCostPerToken  *float64
-	OutputCostPerToken *float64
-	ExtraParams        map[string]any
-	ExtraInfo          map[string]any
-	APIKey             *UpstreamKey
+	ID                    *string
+	ModelName             string
+	Provider              string
+	BaseURL               string
+	UpstreamModel         string
+	Weight                int
+	MaxInputTokens        *int64
+	MaxOutputTokens       *int64
+	SupportsReasoning     bool
+	InputCostPerToken     *float64
+	OutputCostPerToken    *float64
+	CacheReadCostPerToken *float64
+	ExtraParams           map[string]any
+	ExtraInfo             map[string]any
+	APIKey                *UpstreamKey
 }
 
 var (
@@ -76,12 +79,12 @@ func NewDeployments(db *core.DB, box *auth.SecretBox) *Deployments {
 }
 
 const deploymentColumns = "id, model_name, provider, base_url, upstream_model, weight, max_input_tokens, max_output_tokens, supports_reasoning, " +
-	"input_cost_per_token, output_cost_per_token, active, extra_params, extra_info, created_at, updated_at, api_key_encrypted"
+	"input_cost_per_token, output_cost_per_token, cache_read_input_token_cost, active, extra_params, extra_info, created_at, updated_at, api_key_encrypted"
 
 func scanDeployment(row pgx.Row) (Deployment, error) {
 	var d Deployment
 	err := row.Scan(&d.ID, &d.ModelName, &d.Provider, &d.BaseURL, &d.UpstreamModel, &d.Weight, &d.MaxInputTokens, &d.MaxOutputTokens,
-		&d.SupportsReasoning, &d.InputCostPerToken, &d.OutputCostPerToken, &d.Active, &d.ExtraParams, &d.ExtraInfo, &d.CreatedAt, &d.UpdatedAt,
+		&d.SupportsReasoning, &d.InputCostPerToken, &d.OutputCostPerToken, &d.CacheReadCostPerToken, &d.Active, &d.ExtraParams, &d.ExtraInfo, &d.CreatedAt, &d.UpdatedAt,
 		&d.sealedKey)
 	return d, err
 }
@@ -117,11 +120,13 @@ func (s *Deployments) Create(ctx context.Context, n NewDeployment) (Deployment, 
 	}
 	d, err := scanDeployment(s.db.Q(ctx).QueryRow(ctx, `
 		INSERT INTO model_deployment (id, model_name, provider, base_url, upstream_model, weight, max_input_tokens, max_output_tokens,
-		                              supports_reasoning, input_cost_per_token, output_cost_per_token, extra_params, extra_info, api_key_encrypted)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+		                              supports_reasoning, input_cost_per_token, output_cost_per_token, extra_params, extra_info, api_key_encrypted,
+		                              cache_read_input_token_cost)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 		ON CONFLICT (id) DO NOTHING RETURNING `+deploymentColumns,
 		id, n.ModelName, n.Provider, n.BaseURL, n.UpstreamModel, n.Weight, n.MaxInputTokens, n.MaxOutputTokens,
-		n.SupportsReasoning, n.InputCostPerToken, n.OutputCostPerToken, orEmptyMap(n.ExtraParams), orEmptyMap(n.ExtraInfo), sealed))
+		n.SupportsReasoning, n.InputCostPerToken, n.OutputCostPerToken, orEmptyMap(n.ExtraParams), orEmptyMap(n.ExtraInfo), sealed,
+		n.CacheReadCostPerToken))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Deployment{}, ErrDeploymentIDTaken
 	}
@@ -141,10 +146,11 @@ func (s *Deployments) Replace(ctx context.Context, d Deployment) (Deployment, er
 	updated, err := scanDeployment(s.db.Q(ctx).QueryRow(ctx, `
 		UPDATE model_deployment SET model_name = $2, provider = $3, base_url = $4, upstream_model = $5, weight = $6, max_input_tokens = $7,
 		       max_output_tokens = $8, supports_reasoning = $9, input_cost_per_token = $10, output_cost_per_token = $11, active = $12,
-		       extra_params = $13, extra_info = $14, api_key_encrypted = $15, updated_at = now()
+		       extra_params = $13, extra_info = $14, api_key_encrypted = $15, cache_read_input_token_cost = $16, updated_at = now()
 		WHERE id = $1 RETURNING `+deploymentColumns,
 		d.ID, d.ModelName, d.Provider, d.BaseURL, d.UpstreamModel, d.Weight, d.MaxInputTokens, d.MaxOutputTokens, d.SupportsReasoning,
-		d.InputCostPerToken, d.OutputCostPerToken, d.Active, orEmptyMap(d.ExtraParams), orEmptyMap(d.ExtraInfo), sealed))
+		d.InputCostPerToken, d.OutputCostPerToken, d.Active, orEmptyMap(d.ExtraParams), orEmptyMap(d.ExtraInfo), sealed,
+		d.CacheReadCostPerToken))
 	return updated, core.NotFoundAs(err, ErrDeploymentNotFound)
 }
 

@@ -317,7 +317,10 @@ func logRow(l limits.LogRow, deployments map[string]inference.Deployment, keys m
 		firstToken = start.Add(time.Duration(*l.TTFTMS) * time.Millisecond)
 	}
 	metadata := row{"user_api_key": l.KeyToken, "user_api_key_alias": nil, "user_api_key_team_id": l.TeamID, "user_api_key_team_alias": nil,
-		"user_api_key_user_id": l.UserID, "user_api_key_user_email": nil, "status": status}
+		"user_api_key_user_id": l.UserID, "user_api_key_user_email": nil, "status": status,
+		"usage_object": row{"prompt_tokens": l.PromptTokens, "completion_tokens": l.CompletionTokens, "total_tokens": l.PromptTokens + l.CompletionTokens,
+			"prompt_tokens_details":     row{"cached_tokens": l.CacheReadTokens},
+			"completion_tokens_details": row{"reasoning_tokens": l.ReasoningTokens}}}
 	if l.KeyToken != nil {
 		if m, ok := keys[*l.KeyToken]; ok {
 			metadata["user_api_key_alias"], metadata["user_api_key_user_email"] = m["key_alias"], m["user_email"]

@@ -25,6 +25,7 @@ type usageSink interface {
 // exchange 는 요청 하나를 중계하며 사용량을 모은다
 type exchange struct {
 	requestID  string
+	request    map[string]any // 업스트림에 보낸 본문. usage 를 못 받으면 이것으로 입력 토큰을 어림한다
 	started    time.Time
 	principal  auth.Principal
 	deployment Deployment // 마지막으로 보낸 배포(폴백했으면 폴백 모델의 배포)
@@ -44,29 +45,6 @@ type exchange struct {
 	sessionID          string
 	// leaveDeployment 는 성공한 배포의 진행 중 표시(least-busy)를 지운다. 응답을 다 보내거나 끊긴 뒤 부른다
 	leaveDeployment func()
-}
-
-// upstreamUsage 는 두 모양을 함께 읽는다: Chat Completions·Embeddings(prompt/completion), Responses(input/output)
-type upstreamUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	InputTokens      int `json:"input_tokens"`
-	OutputTokens     int `json:"output_tokens"`
-}
-
-func (u upstreamUsage) tokens() (prompt, completion int) {
-	return u.PromptTokens + u.InputTokens, u.CompletionTokens + u.OutputTokens
-}
-
-// keepingInput 은 스트림의 나중 usage 다. Anthropic 스트림은 입력 토큰을 message_start 에, 출력 토큰을 message_delta 에 나눠 싣고
-// message_delta 에는 입력이 빠질 수 있어, 나중 usage 에 입력이 없으면 앞에서 받은 입력을 잇는다
-func keepingInput(earlier, later *upstreamUsage) *upstreamUsage {
-	if earlier == nil || later.PromptTokens != 0 || later.InputTokens != 0 {
-		return later
-	}
-	merged := *later
-	merged.PromptTokens, merged.InputTokens = earlier.PromptTokens, earlier.InputTokens
-	return &merged
 }
 
 // upstreamAPI 는 중계할 OpenAI API 하나다
@@ -108,7 +86,7 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 	body, api, permit := req.body, req.api, req.permit
 	p, _ := auth.PrincipalFrom(r.Context())
 	x := &exchange{requestID: core.NewUUID(), started: h.now(), principal: p, model: req.requested, status: "success", httpStatus: 200, permit: permit,
-		sessionID: req.sessionID, progress: newStreamProgress(api, body)}
+		sessionID: req.sessionID, request: body, progress: newStreamProgress(api, body)}
 	// litellm 과 같은 이름의 요청 ID 헤더(설계 11.3)
 	w.Header().Set("x-litellm-call-id", x.requestID)
 	for name, value := range permit.Headers() {
@@ -267,11 +245,8 @@ func (h *Handlers) relayWhole(ctx context.Context, w http.ResponseWriter, resp *
 	if x.capture != nil {
 		x.capture.setResponse(data)
 	}
-	var prompt, completion int
-	if x.usage != nil {
-		prompt, completion = x.usage.tokens()
-	}
-	responseCost := cost(x.deployment, prompt, completion)
+	counts, _ := x.countTokens()
+	responseCost := cost(x.deployment, counts)
 	h.setLitellmHeaders(w.Header(), x, &responseCost)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
@@ -420,14 +395,19 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, g
 	if !ok {
 		return line, true, nil
 	}
-	x.progress.observe(payload)
+	if x.progress.observe(payload) {
+		x.chunks++
+		if x.firstToken == nil {
+			now := h.now()
+			x.firstToken = &now
+		}
+	}
 	if isDone(payload) {
 		return []byte("data: [DONE]\n"), true, nil
 	}
 	var chunk struct {
 		Choices  []json.RawMessage `json:"choices"`
 		Usage    *upstreamUsage    `json:"usage"`
-		Delta    json.RawMessage   `json:"delta"` // Responses 의 *.delta 이벤트
 		Response *struct {
 			Usage *upstreamUsage `json:"usage"`
 		} `json:"response"` // Responses 의 response.completed 이벤트
@@ -451,13 +431,6 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, g
 		}
 		if chunk.Message != nil && chunk.Message.Usage != nil {
 			x.usage = chunk.Message.Usage
-		}
-		if len(chunk.Choices) > 0 || len(chunk.Delta) > 0 {
-			x.chunks++
-			if x.firstToken == nil {
-				now := h.now()
-				x.firstToken = &now
-			}
 		}
 		if chunk.Usage != nil {
 			x.usage = keepingInput(x.usage, chunk.Usage)
@@ -510,35 +483,20 @@ func (h *Handlers) record(r *http.Request, x *exchange) {
 	if x.permit != nil {
 		event.EndUserID, event.Tags = x.permit.EndUserID(), x.permit.Tags()
 	}
-	if x.usage != nil {
-		event.PromptTokens, event.CompletionTokens = x.usage.tokens()
-	} else if x.chunks > 0 {
-		// usage 를 받기 전에 끊겼다. 내용 청크 하나를 토큰 하나로 어림한다(Ollama 는 청크마다 토큰 하나를 보낸다)
-		event.CompletionTokens, event.Estimated = x.chunks, true
-	}
+	counts, estimated := x.countTokens()
+	event.PromptTokens, event.CompletionTokens, event.Estimated = counts.prompt, counts.completion, estimated
+	event.CacheReadTokens, event.CacheCreationTokens, event.ReasoningTokens = counts.cacheRead, counts.cacheCreation, counts.reasoning
 	if x.firstToken != nil {
 		ms := int(x.firstToken.Sub(x.started).Milliseconds())
 		event.TTFTMS = &ms
 	}
-	event.Cost = cost(x.deployment, event.PromptTokens, event.CompletionTokens)
+	event.Cost = cost(x.deployment, counts)
 	if x.capture != nil {
 		event.Body = x.capture.finish(x.model)
 	}
 	// 요청이 끊긴 뒤에도 토큰은 정산해야 한다
 	x.permit.AddTokens(context.WithoutCancel(r.Context()), event.PromptTokens+event.CompletionTokens)
 	h.usage.Record(event)
-}
-
-// cost 는 배포에 넣은 단가로 계산한다. 단가가 없으면 0 이다(설계 7장: 가격표를 내려받지 않는다)
-func cost(d Deployment, prompt, completion int) float64 {
-	var total float64
-	if d.InputCostPerToken != nil {
-		total += *d.InputCostPerToken * float64(prompt)
-	}
-	if d.OutputCostPerToken != nil {
-		total += *d.OutputCostPerToken * float64(completion)
-	}
-	return total
 }
 
 // withModel 은 JSON 객체의 model 을 바꾼다. 객체가 아니면 그대로 둔다

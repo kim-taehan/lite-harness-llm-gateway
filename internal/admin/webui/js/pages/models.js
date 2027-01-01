@@ -14,7 +14,7 @@ const providers = () => [['openai', t('models.providerOpenai')], ['ollama', 'Oll
 export async function render(root, params, s) {
   const body = el('div', {}, loading())
   let stats = {}
-  const view = listDrawer({ columns: columns(() => stats), empty: t('models.empty'), idOf: (m) => m.model_info.id, drawer: (m, close) => modelDrawer(m, s, stats, reload, close) })
+  const view = listDrawer({ columns: columns(s, () => stats), empty: t('models.empty'), idOf: (m) => m.model_info.id, drawer: (m, close) => modelDrawer(m, s, stats, reload, close) })
   root.append(el('div', { class: 'page-head' }, el('div', {}, el('h1', {}, t('nav.models')), el('div', { class: 'sub' }, t('models.sub'))),
     s.isAdmin ? el('button', { class: 'btn primary', type: 'button', onclick: () => editModel(null, reload) }, t('models.add')) : null), body)
   async function reload() {
@@ -39,9 +39,14 @@ function modelState(m, stat) {
 
 const ttft = (stat) => (stat?.avg_ttft_ms != null ? t('models.seconds', { s: (stat.avg_ttft_ms / 1000).toFixed(1) }) : '—')
 
-function columns(statsOf) {
+/** 단가를 정하지 않은 모델. 0 은 무료로 정한 값이라 다르다. 임베딩은 출력 토큰이 없어 입력 단가만 본다 */
+function priceMissing(info) {
+  return info?.input_cost_per_token == null || (info.output_cost_per_token == null && info.mode !== 'embedding')
+}
+
+function columns(s, statsOf) {
   return [
-    { label: t('models.name'), render: (m) => el('div', {}, el('b', {}, m.model_name), el('div', { class: 'mono muted' }, m.litellm_params?.model || '')) },
+    { label: t('models.name'), render: (m) => el('div', {}, el('b', {}, m.model_name), s.isAdmin && priceMissing(m.model_info) ? [' ', badge(t('models.priceMissing'), 'warn')] : null, el('div', { class: 'mono muted' }, m.litellm_params?.model || '')) },
     { label: t('common.status'), render: (m) => stateLabel(...modelState(m, statsOf()[m.model_name])) },
     { label: t('models.todayRequests'), class: 'num', render: (m) => formatNumber(statsOf()[m.model_name]?.requests || 0) },
     { label: t('models.firstToken'), class: 'num', render: (m) => ttft(statsOf()[m.model_name]) },
@@ -59,12 +64,12 @@ function modelDrawer(m, s, stats, reload, close) {
       { title: t('models.today'), body: facts([[t('models.todayRequests'), formatNumber(stat.requests)], [t('logs.failure'), formatNumber(stat.failed)], [t('logs.tokens'), formatNumber(stat.tokens)], [t('models.firstToken'), ttft(stat)]]) },
       s.canViewAll ? weekSection(m.model_name) : null,
       {
-        title: t('models.upstream'), body: facts([
+        title: t('models.upstream'), body: [facts([
           [t('models.provider'), m.litellm_params?.model], [t('models.apiBase'), el('span', { class: 'mono' }, m.litellm_params?.api_base || '—')],
           [t('models.maxInput'), m.model_info?.max_input_tokens ? formatNumber(m.model_info.max_input_tokens) : null],
           [t('models.maxOutput'), m.model_info?.max_output_tokens ? formatNumber(m.model_info.max_output_tokens) : null],
           [t('models.price'), price(m.model_info)],
-        ]),
+        ]), s.isAdmin && priceMissing(m.model_info) ? el('p', {}, badge(t('models.priceMissing'), 'warn'), ' ', t('models.priceMissingHint')) : null],
       },
     ],
     actions: s.isAdmin ? [
@@ -209,8 +214,9 @@ function editModel(m, reload) {
   reasoning.addEventListener('change', showEfforts)
   showEfforts()
   const perMillion = (v) => (v == null ? '' : +(v * 1e6).toFixed(6))
-  const inputPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.input_cost_per_token), placeholder: t('models.free') })
-  const outputPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.output_cost_per_token), placeholder: t('models.free') })
+  const inputPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.input_cost_per_token), placeholder: t('models.priceMissing') })
+  const outputPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.output_cost_per_token), placeholder: t('models.priceMissing') })
+  const cachedPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.cache_read_input_token_cost) })
 
   modal({
     title: m ? t('models.edit', { name: m.model_name }) : t('models.add'),
@@ -224,7 +230,8 @@ function editModel(m, reload) {
       effortsField,
       el('details', { open: info.input_cost_per_token != null },
         el('summary', {}, t('models.priceTitle')),
-        el('div', { class: 'row mt' }, field(t('models.inputPrice'), inputPrice), field(t('models.outputPrice'), outputPrice)))),
+        el('div', { class: 'row mt' }, field(t('models.inputPrice'), inputPrice), field(t('models.outputPrice'), outputPrice)),
+        field(t('models.cachedPrice'), cachedPrice, t('models.cachedPriceHint')))),
     actions: [
       { label: t('common.cancel') },
       {
@@ -236,10 +243,11 @@ function editModel(m, reload) {
           const efforts = effortChecks.filter((box) => box.checked).map((box) => box.value)
           const modelInfo = {
             max_input_tokens: numberOrNull(maxInput), max_output_tokens: numberOrNull(maxOutput),
-            supports_reasoning: reasoning.checked, supports_vision: vision.checked, mode: 'chat',
+            supports_reasoning: reasoning.checked, supports_vision: vision.checked, mode: info.mode || 'chat',
             // 고르지 않았으면 키를 지운다(null). 그러면 데스크탑은 그 모델을 기본 강도로만 쓴다
             reasoning_effort_levels: reasoning.checked && efforts.length ? efforts : null,
             input_cost_per_token: toPerToken(inputPrice), output_cost_per_token: toPerToken(outputPrice),
+            cache_read_input_token_cost: toPerToken(cachedPrice),
           }
           const bodyFields = { model_name: name.value.trim(), litellm_params: litellmParams, model_info: modelInfo }
           if (m) await patch(`/model/${encodeURIComponent(m.model_info.id)}/update`, bodyFields)

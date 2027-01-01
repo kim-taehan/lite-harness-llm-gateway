@@ -15,15 +15,16 @@ import (
 // usageCounts 는 사용량 행들이 같이 쓰는 칸(사용액·토큰·요청 수)이다. extra 의 칸을 더한 새 행을 돌려준다
 func usageCounts(m limits.Metrics, extra row) row {
 	r := row{"spend": m.Spend, "prompt_tokens": m.PromptTokens, "completion_tokens": m.CompletionTokens, "total_tokens": m.Tokens(),
-		"api_requests": m.Requests(), "successful_requests": m.SuccessfulRequests, "failed_requests": m.FailedRequests}
+		"api_requests": m.Requests(), "successful_requests": m.SuccessfulRequests, "failed_requests": m.FailedRequests,
+		"cache_read_input_tokens": m.CacheReadTokens, "cache_creation_input_tokens": m.CacheCreationTokens}
 	maps.Copy(r, extra)
 	return r
 }
 
 func metricsRow(m limits.Metrics) row {
-	// litellm SpendMetrics 의 모든 칸. 우리가 세지 않는 칸(캐시·압축·PTU 등)은 0 이다
+	// litellm SpendMetrics 의 모든 칸. 우리가 세지 않는 칸(압축·PTU 등)은 0 이다
 	return usageCounts(m, row{
-		"flat_cost": 0.0, "ptu_hours": 0.0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "compression_saved_tokens": 0,
+		"flat_cost": 0.0, "ptu_hours": 0.0, "compression_saved_tokens": 0,
 		"compression_savings_spend": 0.0, "prompt_caching_savings_spend": 0.0, "gateway_injected_caching_savings_spend": 0.0,
 		"autorouter_savings_spend": 0.0, "total_response_time_ms": m.TotalResponseTimeMS, "timed_requests": m.TimedRequests,
 	})

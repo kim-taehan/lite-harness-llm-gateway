@@ -109,7 +109,7 @@ func exportRecords(rows []limits.ActivityRow, c activityContext, entity, exportT
 			"user_id": nil, "user_email": nil, "model": nil, "spend": m.Spend, "flat_cost": 0.0, "prompt_tokens": m.PromptTokens,
 			"completion_tokens": m.CompletionTokens, "api_requests": m.Requests(),
 			"successful_requests": m.SuccessfulRequests, "failed_requests": m.FailedRequests,
-			"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+			"cache_read_input_tokens": m.CacheReadTokens, "cache_creation_input_tokens": m.CacheCreationTokens}
 		if entity == entityTeam {
 			rec["entity_alias"] = aliases[g.key[1]]
 		}
