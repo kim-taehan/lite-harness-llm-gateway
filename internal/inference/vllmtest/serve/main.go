@@ -21,6 +21,9 @@ func main() {
 	flag.BoolVar(&opts.RequestIDHeaders, "enable-request-id-headers", false, "X-Request-Id 를 돌려준다")
 	flag.DurationVar(&opts.KeepAlive, "keep-alive", 0, "조용할 때 주석 줄을 보내는 간격")
 	flag.DurationVar(&opts.FirstTokenDelay, "first-token-delay", 200*time.Millisecond, "첫 토큰까지의 시간")
+	flag.BoolVar(&opts.Vision, "vision", false, "이미지를 보는 모델")
+	flag.BoolVar(&opts.AutoToolChoice, "enable-auto-tool-choice", false, "도구를 주면 부른다")
+	flag.BoolVar(&opts.ReasoningParser, "reasoning", false, "추론 모델")
 	flag.Parse()
 
 	slog.Info("가짜 vLLM", "listen", *listen, "model", vllmtest.Model)

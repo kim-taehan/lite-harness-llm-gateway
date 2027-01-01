@@ -6,9 +6,12 @@
 package vllmtest
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -38,6 +41,9 @@ type Options struct {
 	RequestIDHeaders    bool          // --enable-request-id-headers: X-Request-Id 를 돌려준다
 	KeepAlive           time.Duration // --sse-keep-alive-interval: 조용하면 주석 줄을 보낸다
 	FirstTokenDelay     time.Duration // 첫 토큰까지의 시간
+	Vision              bool          // 이미지를 보는 모델이다. 그림의 색을 답한다
+	AutoToolChoice      bool          // --enable-auto-tool-choice: 도구를 주면 부른다
+	ReasoningParser     bool          // --reasoning-parser 와 추론 모델: reasoning_effort 가 none 이 아니면 추론한다
 }
 
 // Server 는 가짜 vLLM 이다. http.Handler 로 쓴다
@@ -160,6 +166,7 @@ type request struct {
 	Tools         json.RawMessage `json:"tools"`
 	MaxTokens     *int            `json:"max_tokens"`
 	Temperature   *float64        `json:"temperature"`
+	Effort        string          `json:"reasoning_effort"`
 	Stream        bool            `json:"stream"`
 	StreamOptions struct {
 		IncludeUsage bool `json:"include_usage"`
@@ -190,9 +197,79 @@ func (s *Server) generate(r *http.Request, prefix string) (generation, *failure)
 	if bad := s.reject(g, req.Input != nil); bad != nil {
 		return generation{}, bad
 	}
+	picture, bad := s.features(req)
+	if bad != nil {
+		return generation{}, bad
+	}
 	g.cached, g.created = s.lookup(prompt)
 	g.compose(req.MaxTokens)
+	if s.opts.ReasoningParser && req.Effort != "none" {
+		g.reasoning = []string{"Let", " me", " think", "."}
+	}
+	switch {
+	case picture != "":
+		g.answer = []string{picture}
+	case len(req.Tools) > 0:
+		g.tool, g.answer, g.reason = true, nil, "tool_calls"
+	}
 	return g, nil
+}
+
+// features 는 실행 옵션에 달린 기능(추론 강도·도구·이미지)을 검사하고, 그림이 있으면 그 색 이름을 준다.
+// 추론하지 않는 모델에도 강도는 통과한다: vLLM 은 이름만 검사하고 챗 템플릿에 넘긴다
+func (s *Server) features(req request) (picture string, bad *failure) {
+	if req.Effort != "" && !slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, req.Effort) {
+		return "", &failure{400, "BadRequestError", "Input should be 'none', 'minimal', 'low', 'medium', 'high', 'xhigh' or 'max'", "reasoning_effort"}
+	}
+	if len(req.Tools) > 0 && !s.opts.AutoToolChoice {
+		return "", &failure{400, "BadRequestError", `"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set`, nil}
+	}
+	url := imageURL(req.Messages)
+	switch {
+	case url == "":
+		return "", nil
+	case !s.opts.Vision:
+		return "", &failure{400, "BadRequestError", Model + " is not a multimodal model", nil}
+	}
+	name, err := colorName(url)
+	if err != nil {
+		return "", &failure{400, "BadRequestError", "Failed to load image: " + err.Error(), nil}
+	}
+	return name, nil
+}
+
+func imageURL(messages []message) string {
+	for _, m := range messages {
+		parts, _ := m.Content.([]any)
+		for _, part := range parts {
+			fields, _ := part.(map[string]any)
+			if image, ok := fields["image_url"].(map[string]any); ok {
+				url, _ := image["url"].(string)
+				return url
+			}
+		}
+	}
+	return ""
+}
+
+// colorName 은 그림을 실제로 풀어 가운데 점의 색을 말한다. 깨진 그림은 오류다
+func colorName(dataURI string) (string, error) {
+	_, encoded, _ := strings.Cut(dataURI, ";base64,")
+	img, err := png.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+	if err != nil {
+		return "", err
+	}
+	center := img.Bounds().Max.Div(2)
+	r, g, b, _ := img.At(center.X, center.Y).RGBA()
+	switch {
+	case r > g && g > b:
+		return "Orange", nil
+	case g > r && g > b:
+		return "Green", nil
+	case b > r && b > g:
+		return "Blue", nil
+	}
+	return "Red", nil
 }
 
 // reject 는 엔진이 생성 전에 거절하는 경우다
