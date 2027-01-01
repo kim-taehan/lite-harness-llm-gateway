@@ -149,3 +149,30 @@ func TestChat_UpstreamErrorBodyAndStatusAreRelayedAndRecorded(t *testing.T) {
 		t.Errorf("request_log = %s %d", status, httpStatus)
 	}
 }
+
+// 업스트림이 응답 도중 죽으면 클라이언트는 오류 이벤트를 받고, 기록은 성공이 아니라 오류여야 한다(설계 4.2)
+func TestChat_UpstreamDyingMidStreamTellsTheClientAndRecordsError(t *testing.T) {
+	dying := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"id\":\"c1\",\"model\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello wor\"}}]}\n\n")
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler) // 연결을 끊는다
+	}))
+	t.Cleanup(dying.Close)
+	h, _, pool := testGateway(t)
+	api := apiClient{t: t, h: h}
+	api.ok("POST", "/model/new", map[string]any{"model_name": "m", "litellm_params": map[string]any{"model": "ollama/x", "api_base": dying.URL}})
+
+	rec := chatStream(api, true)
+	if body := rec.Body.String(); !strings.Contains(body, "Hello wor") || !strings.Contains(body, `data: {"error":`) || !strings.HasSuffix(body, "data: [DONE]\n\n") {
+		t.Errorf("클라이언트가 받은 본문 = %q", body)
+	}
+	var status, code string
+	var httpStatus int
+	eventually(func() bool {
+		return pool.QueryRow(t.Context(), "SELECT status, http_status, error_code FROM request_log").Scan(&status, &httpStatus, &code) == nil
+	})
+	if status != "error" || httpStatus != 502 || code != "upstream_error" {
+		t.Errorf("request_log = %s %d %s", status, httpStatus, code)
+	}
+}
