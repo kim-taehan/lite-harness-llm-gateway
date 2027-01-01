@@ -171,6 +171,20 @@ func TestRouterSettings_ParseValidateAndFallbackLookup(t *testing.T) {
 	}
 }
 
+func TestRetryAfter_SecondsAndDates(t *testing.T) {
+	now := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	for header, want := range map[string]time.Duration{
+		"3": 3 * time.Second, " 60 ": time.Minute, "61": 0, "0": 0, "-5": 0, "": 0, "soon": 0,
+		"Fri, 01 Jan 2027 09:00:20 GMT": 20 * time.Second,
+		"Fri, 01 Jan 2027 08:59:00 GMT": 0, // 이미 지났다
+		"Fri, 01 Jan 2027 10:00:00 GMT": 0, // 60초보다 멀다
+	} {
+		if got := retryAfter(header, now); got != want {
+			t.Errorf("%q = %v, want %v", header, got, want)
+		}
+	}
+}
+
 func TestRetryDelay_ImmediateWithOtherDeploymentsElseBackoff(t *testing.T) {
 	s := defaultRouterSettings()
 	last := &upstreamFailure{}

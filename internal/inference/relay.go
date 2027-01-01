@@ -72,7 +72,9 @@ type relayRequest struct {
 	body      map[string]any
 	requested string
 	stream    bool
-	permit    *limits.Permit
+	// usageInjected 면 stream_options 는 클라이언트가 아니라 우리가 넣은 칸이다
+	usageInjected bool
+	permit        *limits.Permit
 	// active 는 지금 쓸 수 있는 배포 전부다(예산을 다 쓴 프로바이더의 것은 뺐다). 폴백 모델의 배포도 여기서 고른다
 	active []Deployment
 	// 요청 본문의 disable_fallbacks·mock_testing_fallbacks(litellm 과 같은 이름)
@@ -105,6 +107,7 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 	if h.bodyLog.Enabled(r.Context()) {
 		x.capture = newBodyCapture(api, body, req.requested) // usage 청크를 켜기 전, 클라이언트가 보낸 모습으로 뜬다
 	}
+	req.usageInjected = req.stream && api.injectUsage && body["stream_options"] == nil
 	clientWantsUsage := requestUsageChunk(body, api, req.stream)
 	globalKeepalive := h.router.Current(r.Context()).Keepalive
 	interval := keepaliveInterval(req.stream, globalKeepalive, deploymentsOf(req.active, req.requested))
