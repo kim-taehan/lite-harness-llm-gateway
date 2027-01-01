@@ -3,7 +3,7 @@
 
 import { get, post, patch } from '../api.js'
 import { t, formatNumber, formatMoney } from '../i18n.js'
-import { el, field, modal, confirmDialog, badge, listDrawer, drawerPanel, facts, toolbar, stateLabel, loading, loadFailed, select, toast, toastError, meter } from '../ui.js'
+import { el, field, modal, confirmDialog, badge, listDrawer, drawerPanel, facts, toolbar, stateLabel, loading, loadFailed, select, table, toast, toastError, meter } from '../ui.js'
 import { lastDays, dayBars } from '../trend.js'
 
 const TOP_USERS = 3
@@ -51,7 +51,7 @@ function columns(s, statsOf) {
     { label: t('models.todayRequests'), class: 'num', render: (m) => formatNumber(statsOf()[m.model_name]?.requests || 0) },
     { label: t('models.firstToken'), class: 'num', render: (m) => ttft(statsOf()[m.model_name]) },
     { label: t('models.context'), class: 'num', render: (m) => (m.model_info?.max_input_tokens ? formatNumber(m.model_info.max_input_tokens) : '—') },
-    { label: t('models.features'), render: (m) => [m.model_info?.supports_reasoning ? badge(t('models.reasoning')) : null, ' ', m.model_info?.supports_vision ? badge(t('models.vision')) : null] },
+    { label: t('models.features'), render: (m) => [m.model_info?.supports_reasoning ? badge(t('models.reasoning')) : null, ' ', m.model_info?.supports_vision ? badge(t('models.vision')) : null, ' ', m.model_info?.supports_function_calling ? badge(t('models.functionCalling')) : null] },
   ]
 }
 
@@ -74,6 +74,7 @@ function modelDrawer(m, s, stats, reload, close) {
     ],
     actions: s.isAdmin ? [
       { label: t('models.test'), onclick: (event) => testModel(m, event.currentTarget) },
+      isChat(m.model_info) ? { label: t('models.check'), onclick: (event) => checkModel(m, event.currentTarget, reload) } : null,
       { label: t('common.edit'), onclick: () => editModel(m, reload) },
       { label: paused ? t('models.resume') : t('models.pause'), onclick: () => setPaused(m, !paused, reload) },
     ] : [],
@@ -165,6 +166,88 @@ async function testModel(m, button) {
   }
 }
 
+const isChat = (info) => !info?.mode || info.mode === 'chat'
+
+const CHECK_STATES = { supported: ['ok', 'models.checkSupported'], unsupported: ['danger', 'models.checkUnsupported'], unknown: ['warn', 'models.checkUnknown'] }
+const CHECK_REASONS = {
+  rejected: 'models.reasonRejected', failed: 'models.reasonFailed', truncated: 'models.reasonTruncated', one_chunk: 'models.reasonOneChunk', empty: 'models.reasonEmpty',
+  wrong_answer: 'models.reasonWrongAnswer', no_tool_call: 'models.reasonNoToolCall', no_reasoning: 'models.reasonNoReasoning', ignored: 'models.reasonIgnored',
+}
+
+/** 기능마다 실제로 불러 보고 결과를 보인다. 설정은 관리자가 반영을 눌러야 바뀐다. 길면 1분 넘게 걸린다 */
+async function checkModel(m, button, reload) {
+  button.disabled = true
+  button.textContent = t('models.checking')
+  try {
+    showCheck(m, await post(`/gateway/models/${encodeURIComponent(m.model_info.id)}/check`), reload)
+  } catch (error) {
+    toastError(error)
+  } finally {
+    button.disabled = false
+    button.textContent = t('models.check')
+  }
+}
+
+function showCheck(m, result, reload) {
+  const info = m.model_info
+  const changes = checkChanges(info, result)
+  const names = Object.keys(changes).map((key) => CHECK_SETTINGS[key]()).join(', ')
+  const results = [result.streaming, result.vision, result.function_calling, result.reasoning, ...Object.values(result.efforts)]
+  const unknown = results.some((r) => r.status === 'unknown')
+  modal({
+    title: t('models.checkTitle', { name: m.model_name }),
+    wide: true,
+    body: el('div', {},
+      el('p', { class: 'muted' }, t('models.checkLead')),
+      table({
+        columns: [
+          { label: t('models.features'), render: (r) => r.label },
+          { label: t('common.status'), render: (r) => badge(t(CHECK_STATES[r.status][1]), CHECK_STATES[r.status][0]) },
+          { label: t('models.checkSaved'), render: (r) => (r.saved == null ? '—' : r.saved ? t('models.checkSupported') : t('models.checkUnsupported')) },
+          { label: '', class: 'check-detail', render: (r) => [r.reason ? el('div', {}, t(CHECK_REASONS[r.reason])) : null, r.detail ? el('div', { class: 'mono muted' }, r.detail) : null] },
+        ],
+        rows: [
+          { label: t('models.checkStreaming'), ...result.streaming },
+          { label: t('models.vision'), saved: !!info.supports_vision, ...result.vision },
+          { label: t('models.functionCalling'), saved: !!info.supports_function_calling, ...result.function_calling },
+          { label: t('models.reasoning'), saved: !!info.supports_reasoning, ...result.reasoning },
+        ],
+      }),
+      result.reasoning_efforts.length ? [
+        el('p', {}, t('models.checkEfforts'), ': ', result.reasoning_efforts.map((e) => [badge(e), ' '])),
+        el('p', { class: 'hint' }, t('models.checkEffortsHint'))] : null,
+      names ? el('p', {}, t('models.checkChanges', { names })) : unknown ? null : el('p', { class: 'muted' }, t('models.checkSame'))),
+    actions: [
+      { label: t('common.close') },
+      names ? {
+        label: t('models.checkApply'), kind: 'primary', submit: true, onclick: async () => {
+          await patch(`/model/${encodeURIComponent(info.id)}/update`, { model_info: changes })
+          await reload()
+          toast(t('common.saved'))
+        },
+      } : null,
+    ].filter(Boolean),
+  })
+}
+
+const CHECK_SETTINGS = {
+  supports_vision: () => t('models.vision'), supports_function_calling: () => t('models.functionCalling'),
+  supports_reasoning: () => t('models.reasoning'), reasoning_effort_levels: () => t('models.reasoningEfforts'),
+}
+
+/** 점검 결과와 다른 설정. 확인하지 못한 것은 지금 설정을 그대로 둔다 */
+function checkChanges(info, result) {
+  const changes = {}
+  for (const [key, r] of [['supports_vision', result.vision], ['supports_function_calling', result.function_calling], ['supports_reasoning', result.reasoning]]) {
+    if (r.status !== 'unknown' && (r.status === 'supported') !== !!info[key]) changes[key] = r.status === 'supported'
+  }
+  const sure = result.reasoning.status === 'supported' && Object.values(result.efforts).every((r) => r.status !== 'unknown')
+  const saved = Array.isArray(info.reasoning_effort_levels) ? info.reasoning_effort_levels : []
+  const same = saved.length === result.reasoning_efforts.length && saved.every((e) => result.reasoning_efforts.includes(e))
+  if (sure && !same) changes.reasoning_effort_levels = result.reasoning_efforts.length ? result.reasoning_efforts : null
+  return changes
+}
+
 async function setPaused(m, paused, reload) {
   try {
     await patch(`/model/${encodeURIComponent(m.model_info.id)}/update`, { blocked: paused })
@@ -205,6 +288,7 @@ function editModel(m, reload) {
   // 받는 추론 강도(litellm model_info.reasoning_effort_levels). 데스크탑이 /model_group/info 에서 읽어 단계 선택지로 쓴다
   const savedEfforts = Array.isArray(info.reasoning_effort_levels) ? info.reasoning_effort_levels : []
   const effortChecks = REASONING_EFFORTS.map((name) => el('input', { type: 'checkbox', value: name, checked: savedEfforts.includes(name) }))
+  const functionCalling = el('input', { type: 'checkbox', checked: !!info.supports_function_calling })
   const effortsField = el('div', { class: 'field' },
     el('label', {}, t('models.reasoningEfforts')),
     el('div', { class: 'checks' }, effortChecks.map((box) => el('label', { class: 'check' }, box, box.value))),
@@ -226,7 +310,7 @@ function editModel(m, reload) {
       field(t('models.apiBase'), apiBase),
       field(t('models.apiKey'), apiKey),
       el('div', { class: 'row' }, field(t('models.maxInput'), maxInput), field(t('models.maxOutput'), maxOutput)),
-      el('div', { class: 'field' }, el('div', { class: 'checks' }, el('label', { class: 'check' }, reasoning, t('models.reasoning')), el('label', { class: 'check' }, vision, t('models.vision')))),
+      el('div', { class: 'field' }, el('div', { class: 'checks' }, el('label', { class: 'check' }, reasoning, t('models.reasoning')), el('label', { class: 'check' }, vision, t('models.vision')), el('label', { class: 'check' }, functionCalling, t('models.functionCalling')))),
       effortsField,
       el('details', { open: info.input_cost_per_token != null },
         el('summary', {}, t('models.priceTitle')),
@@ -243,7 +327,7 @@ function editModel(m, reload) {
           const efforts = effortChecks.filter((box) => box.checked).map((box) => box.value)
           const modelInfo = {
             max_input_tokens: numberOrNull(maxInput), max_output_tokens: numberOrNull(maxOutput),
-            supports_reasoning: reasoning.checked, supports_vision: vision.checked, mode: info.mode || 'chat',
+            supports_reasoning: reasoning.checked, supports_vision: vision.checked, supports_function_calling: functionCalling.checked, mode: info.mode || 'chat',
             // 고르지 않았으면 키를 지운다(null). 그러면 데스크탑은 그 모델을 기본 강도로만 쓴다
             reasoning_effort_levels: reasoning.checked && efforts.length ? efforts : null,
             input_cost_per_token: toPerToken(inputPrice), output_cost_per_token: toPerToken(outputPrice),

@@ -61,6 +61,7 @@ func (h *Handlers) Routes() []core.Route {
 		// 헬스 체크는 업스트림을 실제로 부르므로 관리자만(litellm 도 관리 라우트다)
 		{Method: http.MethodGet, Path: "/health", Access: core.Roles(core.RoleProxyAdmin), Handler: h.health},
 		{Method: http.MethodPost, Path: "/health/test_connection", Access: core.Roles(core.RoleProxyAdmin), Handler: h.testConnection},
+		{Method: http.MethodPost, Path: "/gateway/models/{id}/check", Access: core.Roles(core.RoleProxyAdmin), Handler: h.checkModel},
 	}
 }
 
@@ -294,14 +295,19 @@ func ModelGroupRow(name string, group []Deployment) map[string]any {
 		"mode":                                mode,
 		"tpm":                                 nil,
 		"rpm":                                 nil,
-		"supports_parallel_function_calling":  false,
-		"supports_vision":                     false,
-		"supports_function_calling":           false,
+		"supports_parallel_function_calling":  anySupports(group, "supports_parallel_function_calling"),
+		"supports_vision":                     anySupports(group, "supports_vision"),
+		"supports_function_calling":           anySupports(group, "supports_function_calling"),
 		"supports_reasoning":                  first.SupportsReasoning,
 		"supported_reasoning_efforts":         supportedReasoningEfforts(group),
 		"supported_openai_params":             []string{},
 		"configurable_clientside_auth_params": nil,
 	}
+}
+
+// anySupports 는 그룹의 배포 하나라도 model_info 에 그 기능을 참으로 적었다는 뜻이다(litellm router.py 와 같다)
+func anySupports(group []Deployment, feature string) bool {
+	return slices.ContainsFunc(group, func(d Deployment) bool { return d.ExtraInfo[feature] == true })
 }
 
 // groups 는 이 신원이 쓸 수 있는 모델 이름과 이름별 배포다
