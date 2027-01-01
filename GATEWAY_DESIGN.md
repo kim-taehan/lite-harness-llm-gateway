@@ -236,7 +236,7 @@ code 문자열은 litellm 이 실제로 내는 값과 맞춘다(계약 테스트
 ### 4.4 스트리밍 프레임
 - 업스트림 SSE 를 줄 단위로 읽어 바로 클라이언트에 쓰고 `http.Flusher` 로 내보낸다. 모아서 보내지 않는다. 클라이언트가 느리면 쓰기가 막히고 그만큼 업스트림 읽기도 늦어진다(자연스러운 백프레셔)
 - **클라이언트가 끊으면 업스트림 요청을 즉시 취소한다**(ctx 취소 전파). 그 시점까지의 부분 사용량을 기록한다. 부분 토큰은 추정치(`usage_source=estimate`)
-- 업스트림에는 `stream_options.include_usage=true` 를 넣는다. 클라이언트가 켜지 않았으면 usage 청크만 걸러낸다
+- 업스트림에는 `stream_options.include_usage=true` 를 넣는다. 클라이언트가 켜지 않았으면 usage 청크만 걸러낸다. 우리가 넣은 이 칸을 업스트림이 거절하면 빼고 한 번 더 보낸다
 - keepalive: litellm 처럼 기본은 끈다. 간격(`sse_keepalive_ping_interval_seconds`)을 정하면 스트림 요청이 업스트림 첫 응답을 그 간격 안에 못 받을 때 200 SSE 응답을 먼저 열고 간격마다 `: ping` 주석을 보낸다(앞단 프록시 idle 타임아웃 대비). 그 뒤의 실패·스트림이 아닌 본문은 `data: <본문>` 과 `data: [DONE]` 으로 보내고, `x-litellm-attempted-*` 헤더는 실리지 않는다(litellm 과 같다). 부른 모델의 배포가 모두 같은 `litellm_params.keepalive_seconds` 를 가지면 그 값이 먼저다(0 은 끔). 스트림 도중 청크 사이가 비어도 이벤트 사이에 `: ping` 을 끼운다. 이때는 응답한 배포의 `keepalive_seconds`, 없으면 전역 값을 1~300초로 잘라 쓴다(litellm `_resolve_keepalive_seconds`). **litellm 과 다른 점**: 전역 간격은 litellm 에선 `litellm_settings` 칸이지만 우리는 일반 설정 화면에서 같이 고치는 `router_settings` 에 둔다(`/config/update` 의 `router_settings` 로 쓴다). 클라이언트 헤더로 켜는 것은 litellm 도 기본으로 막아 두어 만들지 않는다
 - 마지막 `data: [DONE]`, 스트림 중간 오류의 error 이벤트 전달
 - 끊긴 요청은 litellm 처럼 그 시점까지 부분 과금하고 499 로 기록한다(조사 A). litellm 도 마지막에 `data: [DONE]` 을 보낸다

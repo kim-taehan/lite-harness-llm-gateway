@@ -1,11 +1,13 @@
 package inference
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"strconv"
@@ -145,7 +147,7 @@ func (h *Handlers) tryModel(ctx context.Context, req relayRequest, x *exchange, 
 		}
 		x.addFailedAttempt(model, outcome, cooled)
 		leave()
-		last = failureFrom(resp, outcome, model)
+		last = failureFrom(resp, outcome, model, h.now())
 		last.step = nextAfter(outcome, len(group))
 		if outcome.internal {
 			h.logger.Error("업스트림에 보내기 전에 실패했다(배포 설정 확인)", "model", model, "deployment", d.ID, "err", outcome.err)
@@ -175,24 +177,56 @@ func (h *Handlers) attempt(ctx context.Context, req relayRequest, d Deployment) 
 	case err != nil:
 		return nil, attemptOutcome{connError: true, err: err}
 	}
+	if req.usageInjected && rejectsStreamOptions(resp) {
+		resp.Body.Close()
+		h.logger.Warn("업스트림이 stream_options 를 거절해 빼고 다시 보낸다. 사용량은 어림한다", "deployment", d.ID)
+		plain := req
+		plain.body, plain.usageInjected = maps.Clone(req.body), false // 다음 배포는 받을 수 있으니 원래 본문은 그대로 둔다
+		delete(plain.body, "stream_options")
+		return h.attempt(ctx, plain, d)
+	}
 	return resp, attemptOutcome{status: resp.StatusCode}
+}
+
+// rejectsStreamOptions 는 업스트림이 stream_options 를 몰라서 거절했다는 뜻이다. 클라이언트가 아니라 우리가 넣은 칸이라
+// 그대로 돌려주면 그 모델의 스트림이 모두 실패한다. 오류 본문은 읽은 뒤 되돌려 놓는다
+func rejectsStreamOptions(resp *http.Response) bool {
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
+		return false
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody)) // 읽다 끊겨도 받은 만큼으로 판단한다
+	resp.Body.Close()
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	return bytes.Contains(body, []byte("stream_options"))
 }
 
 // errUpstreamKey 는 배포에 저장한 업스트림 키를 풀지 못했다(마스터 키가 바뀌었거나 값이 깨졌다)
 var errUpstreamKey = errors.New("업스트림 키를 풀지 못했다")
 
 // failureFrom 은 실패한 응답의 본문을 읽고 닫는다
-func failureFrom(resp *http.Response, o attemptOutcome, model string) *upstreamFailure {
+func failureFrom(resp *http.Response, o attemptOutcome, model string, now time.Time) *upstreamFailure {
 	f := &upstreamFailure{outcome: o, model: model}
 	if resp == nil {
 		return f
 	}
 	defer resp.Body.Close()
 	f.body, _ = io.ReadAll(io.LimitReader(resp.Body, maxErrorBody)) // 읽다 끊겨도 받은 만큼만 돌려준다
-	if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 && secs <= 60 {
-		f.retryAfter = time.Duration(secs) * time.Second
-	}
+	f.retryAfter = retryAfter(resp.Header.Get("Retry-After"), now)
 	return f
+}
+
+// retryAfter 는 Retry-After 가 말하는 기다림이다. 초와 날짜 두 모양을 읽고, litellm 처럼 0초 초과 60초 이하가 아니면 없는 것으로 친다
+func retryAfter(header string, now time.Time) time.Duration {
+	var wait time.Duration
+	if secs, err := strconv.Atoi(strings.TrimSpace(header)); err == nil {
+		wait = time.Duration(secs) * time.Second
+	} else if at, err := http.ParseTime(header); err == nil {
+		wait = at.Sub(now)
+	}
+	if wait <= 0 || wait > time.Minute {
+		return 0
+	}
+	return wait
 }
 
 // retryDelay 는 litellm _time_to_sleep_before_retry 다. 배포가 둘 이상이면(쿨다운이 아닌 배포가 남아 있으므로) 바로 다시 보낸다.
