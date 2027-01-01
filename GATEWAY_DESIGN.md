@@ -494,6 +494,7 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 | 층 | 무엇을 | 어떻게 |
 |---|---|---|
 | 단위 | 한도 계산, 배포 선택, 오류 변환, SSE 정규화 | `go test`, 가짜 시계·`httptest` 업스트림·메모리 `CounterStore` |
+| vLLM 모양 | usage·스트림 이벤트·오류 문구를 세 API(Chat·Messages·Responses)로 끝까지 | vLLM 소스에 맞춘 가짜 서버 `internal/inference/vllmtest`, 시험은 `internal/app/vllm_test.go`. 손으로 볼 때는 `go run ./internal/inference/vllmtest/serve`. 진짜 vLLM 을 대신하지는 못하므로 버전을 올릴 때는 실제 서버로도 본다 |
 | 모듈 | 모듈 하나의 공개 API 동작 | 패키지 단위 `go test`, 다른 모듈은 인터페이스 가짜 |
 | 경계 | 순환 의존, `internal` 참조, 모듈 의존 방향, 라우트 권한 선언 누락 | 컴파일러, `internal/app/architecture_test.go`, 라우트 검사 테스트 |
 | 계약 | OpenAI SDK 요청·응답 모양, 대시보드가 기대하는 관리 API 모양 | OpenAI SDK 실호출, 대시보드 `schema.d.ts`·litellm OpenAPI 스냅샷과 비교 |

@@ -25,6 +25,9 @@ type upstreamUsage struct {
 // inputDetails 의 토큰은 입력 토큰에 이미 들어 있는 수다(OpenAI 모양)
 type inputDetails struct {
 	CachedTokens int `json:"cached_tokens"`
+	// 캐시에 새로 쓴 수. vLLM 은 Chat 과 Responses 에서 이름이 다르다
+	CreatedCacheTokens int `json:"created_cache_tokens"`
+	CacheWriteTokens   int `json:"cache_write_tokens"`
 }
 
 type outputDetails struct {
@@ -52,7 +55,7 @@ func (u *upstreamUsage) counts() tokenCounts {
 	return tokenCounts{
 		prompt: u.prompt(), completion: u.CompletionTokens + u.OutputTokens,
 		cacheRead:     max(u.CacheReadInputTokens, u.PromptDetails.CachedTokens, u.InputDetails.CachedTokens),
-		cacheCreation: u.CacheCreationInputTokens,
+		cacheCreation: max(u.CacheCreationInputTokens, u.PromptDetails.CreatedCacheTokens, u.InputDetails.CacheWriteTokens),
 		reasoning:     max(u.CompletionDetails.ReasoningTokens, u.OutputDetails.ReasoningTokens, u.OutputDetails.ThinkingTokens),
 	}
 }
