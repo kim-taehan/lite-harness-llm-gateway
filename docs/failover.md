@@ -41,6 +41,8 @@
 - `allowed_fails` 를 정했으면(3 이 아닌 값) 실패율 대신 "이번 1분 실패 수가 이 값보다 많으면" 뺀다.
 - **배포가 하나뿐인 모델은 빼지 않는다.** 빼면 그 모델이 통째로 안 되기 때문이다.
 
+들어간 횟수는 `/metrics` 의 `gateway_deployment_cooldowns_total{model}` 로, 재시도·폴백이 흡수한 실패는 `gateway_upstream_failures_total{recovered="true"}` 로 본다.
+
 상태는 인스턴스마다 메모리에 둔다. 여러 대이면 각 인스턴스가 한 번씩 실패를 겪은 뒤에 빠진다(재기동하면 비워진다).
 
 ## 설정(대시보드 Router Settings)

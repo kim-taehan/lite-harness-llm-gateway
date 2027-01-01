@@ -65,7 +65,8 @@ type upstreamFailure struct {
 
 // dispatch 는 업스트림이 성공 상태로 답할 때까지 배포·모델을 바꿔 가며 보낸다. 성공하면 본문을 읽지 않은 응답을,
 // 아니면 마지막 실패를 돌려준다. 클라이언트가 끊으면 ctx 오류다
-func (h *Handlers) dispatch(ctx context.Context, req relayRequest, x *exchange) (*http.Response, *upstreamFailure, error) {
+func (h *Handlers) dispatch(ctx context.Context, req relayRequest, x *exchange) (opened *http.Response, failed *upstreamFailure, err error) {
+	defer func() { h.reportDispatch(req.requested, x, opened != nil) }()
 	settings := h.router.Current(ctx)
 	models := []string{req.requested}
 	if !req.disableFallbacks {
@@ -130,13 +131,19 @@ func (h *Handlers) tryModel(ctx context.Context, req relayRequest, x *exchange, 
 			}
 			return nil, nil, ctx.Err()
 		}
+		x.upstreamRequestID = ""
+		if resp != nil {
+			x.upstreamRequestID = upstreamRequestID(resp.Header)
+		}
+		cooled := false
 		if !outcome.internal {
-			h.cooldowns.record(d.ID, len(group), outcome, s)
+			cooled = h.cooldowns.record(d.ID, len(group), outcome, s)
 		}
 		if !outcome.failed() {
 			x.leaveDeployment = leave // 응답을 다 보낸 뒤 relay 가 부른다
 			return resp, nil, nil
 		}
+		x.addFailedAttempt(model, outcome, cooled)
 		leave()
 		last = failureFrom(resp, outcome, model)
 		last.step = nextAfter(outcome, len(group))

@@ -31,6 +31,7 @@ type Handlers struct {
 	logger      *slog.Logger
 	// streamIdleLimit 은 스트림 도중 업스트림의 침묵을 기다리는 시간이다(streamend.go)
 	streamIdleLimit time.Duration
+	onDispatch      func(DispatchReport) // 지표용(diagnostics.go). 없으면 nil
 }
 
 func NewHandlers(deployments *Deployments, upstream *http.Client, usage usageSink, gate *limits.Gate, guardrails *Guardrails, bodyLog *limits.BodyLogging, router *RouterConfig,

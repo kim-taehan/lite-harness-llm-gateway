@@ -33,6 +33,9 @@ type exchange struct {
 	// 재시도·폴백 횟수(litellm x-litellm-attempted-retries·fallbacks 헤더)
 	attemptedRetries   int
 	attemptedFallbacks int
+	failedAttempts     []FailedAttempt
+	upstreamRequestID  string      // 마지막 업스트림 응답의 요청 ID
+	events             eventTiming // 스트림 이벤트가 온 시각들(diagnostics.go)
 	firstToken         *time.Time
 	chunks             int // 내용이 있는 청크 수. usage 를 받기 전에 끊기면 이것으로 어림한다
 	usage              *upstreamUsage
@@ -138,7 +141,7 @@ func (h *Handlers) relay(w http.ResponseWriter, r *http.Request, req relayReques
 func (h *Handlers) writeFailure(w http.ResponseWriter, x *exchange, f *upstreamFailure) {
 	status, body, isUpstream := f.response()
 	if isUpstream {
-		x.fail(status, "upstream_error")
+		x.fail(status, rejectionCode(status, body))
 		if x.capture != nil {
 			x.capture.setResponse(body)
 		}
@@ -395,10 +398,11 @@ func (h *Handlers) streamLine(line []byte, x *exchange, clientWantsUsage bool, g
 	if !ok {
 		return line, true, nil
 	}
+	now := h.now()
+	x.events.observe(now)
 	if x.progress.observe(payload) {
 		x.chunks++
 		if x.firstToken == nil {
-			now := h.now()
 			x.firstToken = &now
 		}
 	}
@@ -491,6 +495,9 @@ func (h *Handlers) record(r *http.Request, x *exchange) {
 		event.TTFTMS = &ms
 	}
 	event.Cost = cost(x.deployment, counts)
+	if x.status != "success" {
+		event.Diagnostics = x.diagnostics(h.now())
+	}
 	if x.capture != nil {
 		event.Body = x.capture.finish(x.model)
 	}

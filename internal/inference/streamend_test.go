@@ -79,7 +79,7 @@ func TestRelayStream_InterruptedStreamEndsWithAnErrorEvent(t *testing.T) {
 			if !strings.HasSuffix(got.body, "}\n\n"+c.want) {
 				t.Errorf("본문 =\n%s\n끝이 이래야 한다:\n%s", got.body, c.want)
 			}
-			if got.exchange.status != "error" || got.exchange.httpStatus != 502 || got.exchange.errorCode != "upstream_error" {
+			if got.exchange.status != "error" || got.exchange.httpStatus != 502 || got.exchange.errorCode != "upstream_stream_interrupted" {
 				t.Errorf("기록 = %s %d %s", got.exchange.status, got.exchange.httpStatus, got.exchange.errorCode)
 			}
 		})

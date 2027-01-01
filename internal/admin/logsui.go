@@ -333,6 +333,8 @@ func logRow(l limits.LogRow, deployments map[string]inference.Deployment, keys m
 		// litellm 은 오류 코드로 HTTP 상태를 문자열로 남긴다. 오류 본문은 저장하지 않는다
 		metadata["error_information"] = row{"error_code": strconv.Itoa(l.HTTPStatus), "error_class": nil, "llm_provider": provider,
 			"error_message": nil, "traceback": nil}
+		// litellm 에 없는 칸이다: 우리가 가른 실패 원인과 어디서 멈췄는지
+		metadata["failure_reason"], metadata["stream_diagnostics"] = l.ErrorCode, l.Diagnostics
 	}
 	r := row{"request_id": l.RequestID, "call_type": "acompletion", "api_key": l.KeyToken, "spend": l.Cost,
 		"total_tokens": l.PromptTokens + l.CompletionTokens, "prompt_tokens": l.PromptTokens, "completion_tokens": l.CompletionTokens,

@@ -135,7 +135,7 @@ type ProxyError struct { Status int; Message, Type string; Param any }   // 4.3 
 
 정상 종료 순서:
 1. 새 요청을 받지 않는다(readiness 를 내린다)
-2. 진행 중인 스트림이 끝나길 기다린다. 최대 대기 시간은 설정으로 두고, 넘으면 취소한다(취소된 요청도 부분 사용량을 기록한다)
+2. 진행 중인 스트림이 끝나길 기다린다. 최대 대기 시간은 `GATEWAY_DRAIN_TIMEOUT_SECONDS`(기본 60초)이고, 넘으면 취소한다(취소된 요청도 부분 사용량을 기록한다)
 3. 사용량 채널을 닫고 남은 것을 마지막 배치로 쓴다
 4. 백그라운드 작업의 ctx 를 취소하고 끝나길 기다린 뒤 DB·Redis 연결을 닫는다
 
@@ -197,6 +197,7 @@ Claude Code 같은 Anthropic 클라이언트용이다. 인증(`x-api-key` 도 �
 - 첫 청크 전 실패만 재시도·폴백한다(litellm 과 같은 규칙, 기본 2회, `docs/failover.md`). 첫 청크를 클라이언트에 보낸 뒤에는 재시도하지 않는다(응답이 섞인다)
 - 스트림 중간에 업스트림이 끊기면 오류 이벤트를 보내고 닫는다(`inference/streamend.go`). `request_log` 상태는 error 다. 종료 표시(`[DONE]`·`finish_reason`, Responses·Messages 의 종료 이벤트) 없이 연결만 정상으로 닫힌 것도 끊긴 것으로 본다. 모양은 litellm 과 같다: Chat 은 `data: {"error":…}`, Responses 는 `response.failed` 이벤트이고 둘 다 `[DONE]` 이 따른다. Messages 는 Anthropic `event: error` 다
 - 업스트림이 스트림 도중 600초 동안 아무것도 보내지 않으면 끊고 504(`upstream_stream_timeout`)로 끝낸다. 클라이언트가 느려서 못 읽는 시간은 세지 않는다. 멈춘 업스트림이 연결과 동시성 슬롯을 계속 붙잡지 않게 하려는 것이다
+- 실패·취소한 요청은 어디서 멈췄는지를 `request_log.diagnostics` 에 남긴다: 첫 이벤트까지의 시간, 이벤트 사이의 가장 긴 공백, 마지막 이벤트 뒤의 침묵, 이벤트 수, 업스트림의 `x-request-id`. 성공한 요청은 NULL 이다. 요청·응답의 글은 담지 않는다. 업스트림이 이벤트를 늦게 준 것과 게이트웨이가 느린 클라이언트를 기다린 것은 구분하지 못한다(`inference/diagnostics.go`)
 - 업스트림이 스트림 안에서 알린 오류(`{"error":…}`, `response.failed`)는 그대로 넘기고 error 로 기록한다
 - **litellm 과 다른 점**: 모델이 스스로 끝냈는데(`stop`·`end_turn`·`response.completed`) 글·추론·도구 호출이 하나도 없는 스트림은 502(`upstream_empty_response`) 오류 이벤트로 끝낸다. 빈 200 을 받은 에이전트가 빈 턴을 저장하고 되풀이하기 때문이다. 길이 제한·필터로 끝났거나 요청에 `stop`·`stop_sequences` 가 있으면 빈 답이 정상일 수 있어 그대로 둔다
 
@@ -224,6 +225,8 @@ OpenAI 오류 형식을 쓴다(litellm 과 같다). 모듈은 이름 붙은 오�
 
 성공 응답에는 한도가 있는 대상마다 litellm v3 리미터와 같은 `x-ratelimit-{api_key\|team\|user}-{limit\|remaining}-{requests\|tokens\|max_parallel_requests}` 헤더를 싣는다(스트림 포함, 헤더는 본문보다 먼저 나간다). 값은 검사 시점의 스냅샷이고 응답 뒤 토큰 정산은 반영하지 않는다. 한도가 없는 키의 응답에는 싣지 않는다.
 성공 응답에는 litellm `get_custom_headers` 가운데 값을 아는 것도 싣는다: `x-litellm-model-id`·`model-name`(`프로바이더/업스트림 모델`)·`model-api-base`(쿼리 뺌)·`version`·`response-duration-ms`·`key-spend`, 정했을 때만 `key-tpm-limit`·`key-rpm-limit`·`key-max-budget`, 스트림이 아닐 때만 `response-cost`(litellm 도 스트림 시작 때는 비용을 모른다). 숫자는 Python `str(float)` 모양이다. 비용 세부 항목(할인·마진·캐시)은 그 기능이 없어 싣지 않는다.
+
+업스트림의 400·413·422 는 본문을 그대로 돌려주고, `request_log.error_code` 에만 이유를 가려 남긴다: `context_length_exceeded`, `content_filter`, `invalid_history`(역할 순서·도구 호출 짝), `request_too_large`, 모르면 `upstream_error`. 문구로 가르므로 업스트림이 문구를 바꾸면 `upstream_error` 로 떨어진다. 스트림 도중의 끊김은 `upstream_stream_interrupted` 다. 로그 상세(`metadata.failure_reason`·`stream_diagnostics`, litellm 에 없는 칸)에 보인다
 
 code 문자열은 litellm 이 실제로 내는 값과 맞춘다(계약 테스트로 확인, 다르면 litellm 쪽을 따른다).
 - 인증 행은 litellm 소스로 확인했다(`auth/auth_exception_handler.py` `_as_proxy_exception`, `_types.py` `ProxyException.to_dict`). litellm 의 `code` 는 OpenAI 코드가 아니라 HTTP 상태 문자열이다. 나머지 행은 해당 기능을 만들 때 같은 방법으로 확인해 고친다
@@ -446,6 +449,7 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 | `GATEWAY_ALLOWED_IPS_DISABLE` | 없음 | `true` 면 IP 허용 목록(6장)을 무시한다. 목록에서 자기 IP 를 빼고 저장해 잠겼을 때의 비상 해제이며 기동 로그에 경고를 남긴다. 목록을 고친 뒤 지우고 다시 띄운다 |
 | `GATEWAY_TLS_CERT_FILE`, `GATEWAY_TLS_KEY_FILE` | 없음 | 둘 다 있으면 직접 TLS 종단(1.2 이상, HSTS `max-age=31536000`, 인증서 파일 변경을 10초 간격으로 확인해 재기동 없이 교체, 새 파일이 깨졌으면 이전 것 유지). 하나만 있으면 기동 거부. 비우면 평문(기동 경고)이고 앞단이 종단한다. 앞단 뒤에서는 신뢰 앞단의 `X-Forwarded-Proto: https` 로 쿠키 `Secure` 를 정한다. `docs/security/tls.md` |
 | `GATEWAY_AUDIT_RETENTION_DAYS` | `365` | 감사 기록(`audit_log`) 보관 일수. 하루마다 지난 기록을 5000줄씩 나눠 지우고 지운 사실을 `retention_purged` 한 줄로 남긴다. `0` 은 영구 보관(기동 경고). 정수가 아니거나 음수면 기동 거부. 사용량 기록(`request_log`)은 90일 고정 |
+| `GATEWAY_DRAIN_TIMEOUT_SECONDS` | `60` | 정상 종료(`SIGTERM`) 때 진행 중인 요청을 기다리는 초. 넘으면 남은 요청을 취소하고 그때까지의 사용량을 기록한다. 긴 스트림이 배포 때 잘리면 늘린다. 컨테이너의 강제 종료 시간(compose `GATEWAY_STOP_GRACE_PERIOD`, k8s `terminationGracePeriodSeconds`)은 이보다 15초 이상 길어야 한다. 1 이상의 정수가 아니면 기동 거부 |
 | `GATEWAY_LOGIN_METHODS` | 비면 `password`, `GATEWAY_SSO_ISSUER` 가 있으면 `sso,password` | `password`(litellm 자체 로그인), `sso`(Keycloak), `sso,password`. 틀린 값이면 기동 거부. 6장 |
 | `GATEWAY_COUNTER_STORE` | `memory` | `memory`(인스턴스 1개) 또는 `redis`(여러 대). 틀린 값이면 기동 거부 |
 | `GATEWAY_REDIS_URL` | 없음 | `counter-store=redis` 일 때 필수(`redis://[:비밀번호@]호스트:6379/0`, TLS 는 `rediss://`). 기동 때 연결을 확인하고 닿지 않으면 기동하지 않는다. 운영 중 장애는 메모리 카운터로 이어서 처리한다(연속 3번 실패하면 5초간 Redis 를 건너뜀) |
@@ -464,7 +468,6 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 | 사용량 배치(건수 / 주기 / 채널 크기) | `100` / `1s` / `10000` |
 | DB 가 답하지 못한 사용량 배치 다시 쓰기 | `3` 번, `1s`·`2s`·`4s` 뒤(litellm `n_retry_times=3`, `2**i` 초). DB 가 거절한 배치는 반으로 나눠 거절된 행만 버린다 |
 | 키 캐시 TTL | `60s`(litellm 기본과 같다) |
-| 정상 종료 시 스트림 대기 | `60s` |
 | `request_log` 보관 기간 | `90일` |
 | 업스트림 HTTP 클라이언트 시간 제한 | `upstreamClient()` 안 |
 
@@ -482,6 +485,7 @@ litellm 에서 **기본으로 외부에 나가는 것**(조사 B·D·E·F): 모�
 ### 11.3 관측
 
 - 메트릭: Prometheus 텍스트 형식 `/metrics`(외부 패키지 없이 `app/metrics.go` 가 쓴다)(인증 여부는 litellm 기본을 따른다). 요청 수·지연·첫 토큰까지 시간·토큰 수(모델·키·팀별), 429 사유별 수, 사용량 채널 길이와 버린 건수, 배치 쓰기 실패, Redis 서킷 상태, 배포별 동시 요청 수
+- 업스트림 지표: `gateway_llm_failures_total{model,reason}`(실패로 끝난 요청, reason 은 `error_code`), `gateway_upstream_failures_total{model,status,recovered}`(실패한 호출. `recovered="true"` 는 재시도·폴백이 흡수해 클라이언트는 모르는 실패다), `gateway_upstream_retries_total`·`gateway_upstream_fallbacks_total`(부른 모델별), `gateway_deployment_cooldowns_total`
 - 로그: 구조 JSON, 기본 INFO. 요청마다 요청 ID 를 남기고 응답 헤더로도 돌려준다(litellm `x-litellm-call-id` 와 같은 이름). 키·토큰·`Authorization` 은 마스킹하고 본문은 남기지 않는다
 - 트레이싱: 1차에는 넣지 않는다. 필요해지면 폐쇄망 안의 수집기로만 보낸다
 

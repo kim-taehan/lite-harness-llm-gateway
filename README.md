@@ -29,12 +29,13 @@ GATEWAY_MASTER_KEY=sk-... GATEWAY_DATABASE_URL=postgres://user:pass@db:5432/gate
 | `GATEWAY_LIMITS_FAIL_CLOSED` | 없음 | `true` 면 Redis 장애 동안 RPM·TPM·TPD·동시성 한도가 걸린 요청을 503 으로 거부한다(예산만 있거나 한도 없는 요청은 통과). 기본은 메모리 카운터로 이어서 처리한다. `redis` 저장소에서만 쓸 수 있다 |
 | `GATEWAY_TLS_CERT_FILE`, `GATEWAY_TLS_KEY_FILE` | 없음 | 둘 다 있으면 게이트웨이가 TLS 를 직접 종단한다(TLS 1.2 이상, HSTS, 파일이 바뀌면 재기동 없이 다시 읽음). 하나만 있으면 기동하지 않는다. 비우면 평문이고 앞단이 종단해야 한다. [docs/security/tls.md](docs/security/tls.md) |
 | `GATEWAY_AUDIT_RETENTION_DAYS` | `365` | 감사 기록(`audit_log`) 보관 일수. 지난 기록은 하루마다 지우고, 지운 사실은 감사 기록 한 줄(`retention_purged`)로 남는다. `0` 이면 영구 보관(테이블이 계속 커지므로 기동 로그에 경고). 정수가 아니거나 음수면 기동하지 않는다. 사용량 기록은 90일 고정이다 |
+| `GATEWAY_DRAIN_TIMEOUT_SECONDS` | `60` | 정상 종료(`SIGTERM`) 때 진행 중인 요청을 기다리는 초. 넘으면 남은 요청을 취소하고 그때까지의 사용량을 기록한다. 긴 스트림이 배포 때 잘리면 늘린다. 컨테이너의 강제 종료 시간(compose `GATEWAY_STOP_GRACE_PERIOD`, k8s `terminationGracePeriodSeconds`)은 이보다 15초 이상 길어야 한다. 1 이상의 정수가 아니면 기동 거부 |
 | `GATEWAY_ALLOWED_IPS_DISABLE` | 없음 | `true` 면 대시보드에서 정한 IP 허용 목록을 무시한다(목록에서 자기 IP 를 빼고 저장해 잠겼을 때의 비상 해제. 기동 로그에 경고) |
 | `GATEWAY_TRUSTED_PROXIES` | 없음 | 앞단 프록시(nginx 등)의 IP·CIDR, 쉼표로 구분. 앞단 뒤에서 로그인 시도 제한이 사용자별로 걸리게 `X-Forwarded-For` 를 믿는다. 게이트웨이를 직접 열면 비워 둔다 |
 
 로컬에서 SSO 를 시험하려면 `docker compose -f dev/compose.yaml up -d` 로 시험용 Keycloak 을 띄운다. 게이트웨이 환경 변수와 로그인 계정은 그 파일 머리에 있다(값은 모두 시험용).
 
-`SIGTERM` 을 받으면 liveness 를 503 으로 내리고, 진행 중인 요청을 최대 60초 기다린 뒤 끝난다.
+`SIGTERM` 을 받으면 liveness 를 503 으로 내리고, 진행 중인 요청을 최대 60초(`GATEWAY_DRAIN_TIMEOUT_SECONDS`) 기다린 뒤 끝난다.
 
 ## 코드 구조
 

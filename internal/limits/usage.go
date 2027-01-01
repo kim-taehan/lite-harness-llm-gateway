@@ -48,7 +48,31 @@ type UsageEvent struct {
 	LatencyMS           int
 	TTFTMS              *int
 	SessionID           string       // 요청이 밝힌 대화 id. 없으면 빈 문자열이고 NULL 로 남는다
+	Diagnostics         *Diagnostics // 실패·취소한 요청에만 있다
 	Body                *RequestBody // 본문 저장을 켰을 때만 있다(request_body 에 같은 배치로 쓴다)
+}
+
+// Diagnostics 는 실패·취소한 요청이 어디서 멈췄는지다(request_log.diagnostics). 시각은 ms 이고, 이벤트를 받지 못했으면 nil 이다
+type Diagnostics struct {
+	FirstEventMS *int64 `json:"first_event_ms,omitempty"` // 요청을 받은 때부터 업스트림의 첫 이벤트까지
+	MaxGapMS     *int64 `json:"max_gap_ms,omitempty"`     // 이벤트 사이의 가장 긴 공백(마지막 이벤트 뒤의 침묵 포함)
+	TailGapMS    *int64 `json:"tail_gap_ms,omitempty"`    // 마지막 이벤트부터 끝날 때까지의 침묵
+	Events       int    `json:"event_count"`
+	// UpstreamRequestID 는 업스트림이 준 x-request-id 다
+	UpstreamRequestID string `json:"upstream_request_id,omitempty"`
+}
+
+// column 은 jsonb 칸에 넣을 값이다. 없으면 NULL
+func (d *Diagnostics) column() (*string, error) {
+	if d == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(d)
+	if err != nil {
+		return nil, err
+	}
+	text := string(pgJSON(data)) // 요청 ID 는 업스트림이 정하는 값이다
+	return &text, nil
 }
 
 // subject 는 이 사용량이 쌓일 대상들이다. 요청이 들어올 때 Gate.Admit 이 한도를 본 Subject 와 같은 값이다
@@ -210,13 +234,17 @@ func insertLogs(ctx context.Context, tx pgx.Tx, batch []UsageEvent) error {
 		if e.Estimated {
 			source = "estimate"
 		}
+		diagnostics, err := e.Diagnostics.column()
+		if err != nil {
+			return fmt.Errorf("request_log 진단값: %w", err)
+		}
 		rows[i] = []any{e.RequestID, e.CreatedAt, nullable(e.KeyToken), nullable(e.UserID), nullable(e.TeamID), e.Model, nullable(e.DeploymentID),
 			e.PromptTokens, e.CompletionTokens, source, e.Cost, e.Status, e.HTTPStatus, nullable(e.ErrorCode), e.LatencyMS, e.TTFTMS, nullable(e.SessionID),
-			e.CacheReadTokens, e.CacheCreationTokens, e.ReasoningTokens}
+			e.CacheReadTokens, e.CacheCreationTokens, e.ReasoningTokens, diagnostics}
 	}
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"request_log"}, []string{"request_id", "created_at", "key_token", "user_id", "team_id", "model",
 		"deployment_id", "prompt_tokens", "completion_tokens", "usage_source", "cost", "status", "http_status", "error_code", "latency_ms", "ttft_ms", "session_id",
-		"cache_read_tokens", "cache_creation_tokens", "reasoning_tokens"},
+		"cache_read_tokens", "cache_creation_tokens", "reasoning_tokens", "diagnostics"},
 		pgx.CopyFromRows(rows)); err != nil {
 		return fmt.Errorf("request_log: %w", err)
 	}

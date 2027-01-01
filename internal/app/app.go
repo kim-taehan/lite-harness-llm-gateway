@@ -41,7 +41,7 @@ type Config struct {
 	Listen       string            // GATEWAY_LISTEN, 기본 :4000 (litellm 기본 포트)
 	MasterKey    auth.MasterKey    // GATEWAY_MASTER_KEY, 필수
 	DatabaseURL  string            // GATEWAY_DATABASE_URL, 필수
-	DrainTimeout time.Duration     // 정상 종료 때 진행 중인 요청을 기다리는 시간
+	DrainTimeout time.Duration     // GATEWAY_DRAIN_TIMEOUT_SECONDS: 정상 종료 때 진행 중인 요청을 기다리는 시간. 기본 60초
 	Login        auth.LoginMethods // GATEWAY_LOGIN_METHODS
 	SSO          auth.OIDCConfig   // 로그인 방식에 sso 가 있을 때만 쓴다
 	// GATEWAY_SSO_KEEP_IDP_TOKEN=true: SSO 로그인 때 IdP 토큰을 봉해 두고, 앱이 POST /gateway/sso/idp_token 으로 IdP access token 을 받아 간다
@@ -96,6 +96,10 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	drain, err := loadDrainTimeout(getenv)
+	if err != nil {
+		return Config{}, err
+	}
 	tlsCert, tlsKey, err := loadTLSFiles(getenv)
 	if err != nil {
 		return Config{}, err
@@ -114,7 +118,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	return Config{Listen: listen, JWT: jwt, Groups: groups, MasterKey: masterKey, DatabaseURL: databaseURL, DrainTimeout: 60 * time.Second, Login: methods, SSO: sso,
+	return Config{Listen: listen, JWT: jwt, Groups: groups, MasterKey: masterKey, DatabaseURL: databaseURL, DrainTimeout: drain, Login: methods, SSO: sso,
 		CORS: loadCORS(getenv), TrustedProxies: proxies, CounterStore: counterStore, RedisURL: redisURL,
 		TLSCertFile: tlsCert, TLSKeyFile: tlsKey, AuditRetention: auditRetention, LimitsFailClosed: failClosed,
 		AllowedIPsDisabled: envTrue(getenv, "GATEWAY_ALLOWED_IPS_DISABLE"), KeepIDPToken: envTrue(getenv, "GATEWAY_SSO_KEEP_IDP_TOKEN")}, nil
@@ -199,6 +203,21 @@ func loadAuditRetention(getenv func(string) string) (time.Duration, error) {
 	return time.Duration(days) * 24 * time.Hour, nil
 }
 
+const defaultDrainTimeout = 60 * time.Second
+
+// loadDrainTimeout 은 GATEWAY_DRAIN_TIMEOUT_SECONDS 를 읽는다. 비우면 60초다
+func loadDrainTimeout(getenv func(string) string) (time.Duration, error) {
+	raw := strings.TrimSpace(getenv("GATEWAY_DRAIN_TIMEOUT_SECONDS"))
+	if raw == "" {
+		return defaultDrainTimeout, nil
+	}
+	seconds, err := strconv.Atoi(raw)
+	if err != nil || seconds < 1 {
+		return 0, fmt.Errorf("GATEWAY_DRAIN_TIMEOUT_SECONDS %q 는 1 이상의 정수여야 한다", raw)
+	}
+	return time.Duration(seconds) * time.Second, nil
+}
+
 // loadLoginMethods 는 GATEWAY_LOGIN_METHODS(password, sso, sso,password)를 읽는다. password 는 litellm 자체 로그인(아이디·비밀번호),
 // sso 는 Keycloak 이다. 비어 있으면 비밀번호는 늘 켜고 SSO 는 GATEWAY_SSO_ISSUER 가 있을 때만 켠다.
 // 환경 변수로 받으므로 프로세스를 띄울 때 정해지고, 관리 API 로는 바꿀 수 없다(설계 6장)
@@ -238,7 +257,9 @@ type modules struct {
 	authenticator *auth.Authenticator
 	ipAllow       *auth.IPAllowlist // 모든 요청 앞에서 목록 밖 IP 를 막고, 관리 API 가 같은 인스턴스로 목록을 고친다
 	routes        []core.Route
-	guardrails    *inference.Guardrails // 막은 횟수를 지표로 세려고 조립 뒤에 부르는 쪽이 관찰자를 건다
+	// 막은 횟수와 업스트림 실패를 지표로 세려고 조립 뒤에 부르는 쪽이 관찰자를 건다
+	guardrails *inference.Guardrails
+	inference  *inference.Handlers
 }
 
 // identity 는 auth 의 저장소들이다. 로그인(SSO 설정 읽기에 ctx 가 필요하다)과 나머지 조립이 함께 쓴다
@@ -311,15 +332,17 @@ func assemble(cfg Config, p parts, usage usageSink) modules {
 		authenticator.EnableJWT(cfg.JWT, cfg.Groups, &http.Client{Timeout: 5 * time.Second, Transport: noProxyTransport()}, logger)
 	}
 	authenticator.RecordDenials(admin.NewAuthAudit(db, time.Now, cfg.MasterKey.AuditChainKey(), logger), cfg.TrustedProxies)
+	relay := inference.NewHandlers(deployments, upstreamClient(), usage, limits.NewGate(policies, counters, time.Now), guardrails, bodyLog, router, counters, time.Now, logger)
 	return modules{
 		authenticator: authenticator,
 		ipAllow:       ipAllow,
 		guardrails:    guardrails,
+		inference:     relay,
 		// 모듈이 내놓은 라우트 전부다. 새 모듈은 여기에 한 줄을 더한다
 		routes: slices.Concat(
 			core.HealthRoutes(p.lifecycle, db),
 			p.login.Routes(),
-			inference.NewHandlers(deployments, upstreamClient(), usage, limits.NewGate(policies, counters, time.Now), guardrails, bodyLog, router, counters, time.Now, logger).Routes(),
+			relay.Routes(),
 			admin.NewHandlers(admin.Deps{DB: db, Teams: teams, Users: users, Keys: keys, Projects: projects, Organizations: auth.NewOrganizations(db), Policies: policies, Deployments: deployments, Guardrails: guardrails,
 				Usage: limits.NewUsageQuery(db), Settings: settings, IPAllow: ipAllow, BodyLogging: bodyLog, Router: router, AuditChainKey: cfg.MasterKey.AuditChainKey(), Now: time.Now, Logger: logger}).Routes(),
 		),
@@ -359,6 +382,7 @@ func buildHandler(cfg Config, p parts) http.Handler {
 	metrics.trackSoftBudgets(limits.NewPolicies(p.db, time.Now), p.logger)
 	m := assemble(cfg, p, metrics.observing(p.usage))
 	m.guardrails.OnBlock(metrics.guardrailBlocked)
+	m.inference.OnDispatch(metrics.dispatched)
 	mux := http.NewServeMux()
 	for _, route := range append(m.routes, metrics.route()) {
 		mux.Handle(route.Pattern(), m.authenticator.Guard(route))
