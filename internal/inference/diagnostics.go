@@ -62,13 +62,14 @@ const (
 )
 
 // rejectionPhrases 는 오류 본문(소문자)에서 찾는 문구다. 문맥 초과와 필터는 litellm exception_mapping_utils.py 의 목록에
-// vLLM 의 "longer than the maximum model length of" 를 더했다
+// vLLM 소스의 문구 셋("longer than the maximum model length of"·"exceeds model's maximum context length"·"exceeds the max_model_len")을 더했다
 var rejectionPhrases = []struct {
 	code    string
 	phrases []string
 }{
 	{codeContextLength, []string{
-		"context_length_exceeded", "maximum context length is", "longer than the maximum model length of", "exceed context limit",
+		"context_length_exceeded", "maximum context length is", "longer than the maximum model length of",
+		"exceeds model's maximum context length", "exceeds the max_model_len", "exceed context limit",
 		"model's maximum context limit", "is longer than the model's context length", "exceeds the available context size",
 		"input tokens exceed the configured limit", "exceeds the maximum number of tokens allowed",
 		"exceeds the context window", "prompt is too long",
