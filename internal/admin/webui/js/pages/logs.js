@@ -122,6 +122,36 @@ async function showConversation(log, box) {
   }
 }
 
+// 원인 코드의 설명. 여기 없는 코드는 코드만 보인다
+const FAILURE_REASONS = {
+  context_length_exceeded: () => t('logs.reasonContextLength'),
+  content_filter: () => t('logs.reasonContentFilter'),
+  invalid_history: () => t('logs.reasonInvalidHistory'),
+  request_too_large: () => t('logs.reasonTooLarge'),
+  upstream_error: () => t('logs.reasonUpstreamError'),
+  upstream_unavailable: () => t('logs.reasonUnavailable'),
+  upstream_stream_interrupted: () => t('logs.reasonInterrupted'),
+  upstream_stream_timeout: () => t('logs.reasonStalled'),
+  upstream_empty_response: () => t('logs.reasonEmpty'),
+  no_deployments_available: () => t('logs.reasonCooldown'),
+  guardrail_blocked: () => t('logs.reasonGuardrail'),
+}
+
+/** 실패·취소한 요청의 원인과, 업스트림 응답이 어디서 멈췄는지 */
+function failureRows({ failure_reason: reason, stream_diagnostics: d }) {
+  const rows = []
+  if (reason) {
+    const described = FAILURE_REASONS[reason]?.()
+    rows.push([t('logs.reason'), [described ? `${described} ` : null, el('span', { class: 'mono' }, reason)]])
+  }
+  if (d?.event_count) {
+    rows.push([t('logs.stream'), t('logs.streamTiming', { n: formatNumber(d.event_count), first: formatNumber(d.first_event_ms),
+      gap: formatNumber(d.max_gap_ms), tail: formatNumber(d.tail_gap_ms) })])
+  }
+  if (d?.upstream_request_id) rows.push([t('logs.upstreamRequestId'), el('span', { class: 'mono' }, d.upstream_request_id)])
+  return rows
+}
+
 function showDetail(log) {
   const firstToken = log.completionStartTime && log.startTime ? new Date(log.completionStartTime) - new Date(log.startTime) : null
   const usage = log.metadata?.usage_object
@@ -140,6 +170,7 @@ function showDetail(log) {
     [t('logs.latency'), `${formatNumber(log.request_duration_ms)} ms`],
     [t('logs.firstToken'), firstToken != null && firstToken >= 0 ? `${formatNumber(firstToken)} ms` : '—'],
   ]
+  rows.push(...failureRows(log.metadata || {}))
   const conversation = el('div', { class: 'mt' })
   if (conversationSize(log) > 1) {
     rows.push([t('logs.conversationLabel'), el('button', { class: 'btn small', type: 'button', onclick: () => showConversation(log, conversation) },

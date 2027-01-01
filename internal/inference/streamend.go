@@ -181,7 +181,7 @@ type streamFailure struct {
 }
 
 var (
-	streamInterrupted = streamFailure{502, "upstream_error", "The upstream stream was interrupted before it finished."}
+	streamInterrupted = streamFailure{502, "upstream_stream_interrupted", "The upstream stream was interrupted before it finished."}
 	streamStalled     = streamFailure{504, "upstream_stream_timeout", "The upstream stopped sending data before the stream finished."}
 	streamEmpty       = streamFailure{502, "upstream_empty_response", "The upstream finished the stream without any output."}
 )

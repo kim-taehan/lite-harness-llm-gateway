@@ -12,6 +12,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"llm-gateway/internal/core"
+	"llm-gateway/internal/inference"
 	"llm-gateway/internal/limits"
 )
 
@@ -25,6 +26,24 @@ type metrics struct {
 	ttft     *prometheus.HistogramVec
 	// guardrail 는 가드레일이 막은 횟수다. 가드레일 이름은 관리자가 만든 것뿐이라 라벨 종류가 늘지 않는다
 	guardrail *prometheus.CounterVec
+	// 업스트림 호출의 실패와 그것을 재시도·폴백이 얼마나 흡수했는지다
+	failures         *prometheus.CounterVec
+	upstreamFailures *prometheus.CounterVec
+	retries          *prometheus.CounterVec
+	fallbacks        *prometheus.CounterVec
+	cooldowns        *prometheus.CounterVec
+}
+
+// dispatched 는 요청 하나를 업스트림에 보낸 결과를 센다
+func (m *metrics) dispatched(r inference.DispatchReport) {
+	m.retries.WithLabelValues(r.Model).Add(float64(r.Retries))
+	m.fallbacks.WithLabelValues(r.Model).Add(float64(r.Fallbacks))
+	for _, failed := range r.Failed {
+		m.upstreamFailures.WithLabelValues(failed.Model, failed.Status, strconv.FormatBool(r.Recovered)).Inc()
+		if failed.Cooled {
+			m.cooldowns.WithLabelValues(failed.Model).Inc()
+		}
+	}
 }
 
 // guardrailBlocked 는 가드레일이 요청(pre_call)이나 응답(post_call)을 막을 때마다 센다. 걸린 글은 라벨에 넣지 않는다
@@ -51,10 +70,22 @@ func newMetrics(usage *limits.UsageRecorder) *metrics {
 			Buckets: []float64{.1, .25, .5, 1, 2.5, 5, 10, 30, 60}}, []string{"model"}),
 		guardrail: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "gateway_guardrail_blocked_total", Help: "가드레일이 막은 요청·응답 수(mode=pre_call|post_call)"}, []string{"guardrail", "mode"}),
+		failures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_llm_failures_total", Help: "실패로 끝난 추론 요청 수(reason 은 request_log 의 error_code)"}, []string{"model", "reason"}),
+		upstreamFailures: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_upstream_failures_total", Help: "실패한 업스트림 호출 수(status=HTTP 상태|connection, recovered=true 면 재시도·폴백으로 결국 성공했다)"},
+			[]string{"model", "status", "recovered"}),
+		retries: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_upstream_retries_total", Help: "같은 모델로 다시 보낸 횟수(model 은 클라이언트가 부른 모델)"}, []string{"model"}),
+		fallbacks: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_upstream_fallbacks_total", Help: "폴백 모델로 넘어간 횟수(model 은 클라이언트가 부른 모델)"}, []string{"model"}),
+		cooldowns: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "gateway_deployment_cooldowns_total", Help: "배포가 쿨다운에 들어간 횟수"}, []string{"model"}),
 	}
 	m.registry.MustRegister(
 		collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 		m.requests, m.duration, m.tokens, m.llm, m.ttft, m.guardrail,
+		m.failures, m.upstreamFailures, m.retries, m.fallbacks, m.cooldowns,
 		prometheus.NewGaugeFunc(prometheus.GaugeOpts{
 			Name: "gateway_usage_queue_length", Help: "아직 DB 에 쓰지 않은 사용량 기록 수"},
 			func() float64 { return float64(usage.Queued()) }),
@@ -130,6 +161,9 @@ func (m *metrics) observing(next usageSink) usageSink { return observedUsage{nex
 
 func (o observedUsage) Record(e limits.UsageEvent) {
 	o.m.llm.WithLabelValues(e.Model, e.Status).Inc()
+	if e.ErrorCode != "" {
+		o.m.failures.WithLabelValues(e.Model, e.ErrorCode).Inc()
+	}
 	o.m.tokens.WithLabelValues(e.Model, "prompt").Add(float64(e.PromptTokens))
 	o.m.tokens.WithLabelValues(e.Model, "completion").Add(float64(e.CompletionTokens))
 	if e.TTFTMS != nil {

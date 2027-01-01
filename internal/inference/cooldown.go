@@ -59,20 +59,24 @@ func (c *Cooldowns) entry(id string, now time.Time) *deploymentHealth {
 	return h
 }
 
-// record 는 호출 결과를 세고, 조건이 되면 그 배포를 쿨다운에 넣는다. groupSize 는 같은 모델의 배포 수다
-func (c *Cooldowns) record(id string, groupSize int, o attemptOutcome, s RouterSettings) {
+// record 는 호출 결과를 세고, 조건이 되면 그 배포를 쿨다운에 넣는다. groupSize 는 같은 모델의 배포 수다.
+// 쉬고 있지 않던 배포가 이번에 들어갔으면 cooled 다(쿨다운 중에 끝난 다른 요청의 실패는 시간을 늘릴 뿐이라 다시 세지 않는다)
+func (c *Cooldowns) record(id string, groupSize int, o attemptOutcome, s RouterSettings) (cooled bool) {
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	h := c.entry(id, now)
 	if !o.failed() {
 		h.successes++
-		return
+		return false
 	}
 	h.failures++
-	if groupSize > 1 && shouldCool(h, o, s) {
-		h.until = now.Add(s.CooldownTime)
+	if groupSize <= 1 || !shouldCool(h, o, s) {
+		return false
 	}
+	cooled = !now.Before(h.until)
+	h.until = now.Add(s.CooldownTime)
+	return cooled
 }
 
 // shouldCool 은 litellm _should_cooldown_deployment 의 v2 규칙이다(allowed_fails 를 정했으면 v1: 이번 분 실패 수가 그보다 많으면)

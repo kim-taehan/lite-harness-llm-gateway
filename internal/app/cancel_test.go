@@ -172,7 +172,7 @@ func TestChat_UpstreamDyingMidStreamTellsTheClientAndRecordsError(t *testing.T) 
 	eventually(func() bool {
 		return pool.QueryRow(t.Context(), "SELECT status, http_status, error_code FROM request_log").Scan(&status, &httpStatus, &code) == nil
 	})
-	if status != "error" || httpStatus != 502 || code != "upstream_error" {
+	if status != "error" || httpStatus != 502 || code != "upstream_stream_interrupted" {
 		t.Errorf("request_log = %s %d %s", status, httpStatus, code)
 	}
 }

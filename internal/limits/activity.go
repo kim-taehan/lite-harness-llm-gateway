@@ -103,12 +103,13 @@ var logSortColumns = map[string]string{
 }
 
 const logColumns = `request_id, created_at, key_token, user_id, team_id, model, deployment_id, prompt_tokens, completion_tokens,
-	cost::float8, status, latency_ms, ttft_ms, http_status, session_id, cache_read_tokens, reasoning_tokens`
+	cost::float8, status, latency_ms, ttft_ms, http_status, session_id, cache_read_tokens, reasoning_tokens, error_code, diagnostics`
 
 func scanLog(row pgx.CollectableRow) (LogRow, error) {
 	var r LogRow
 	err := row.Scan(&r.RequestID, &r.CreatedAt, &r.KeyToken, &r.UserID, &r.TeamID, &r.Model, &r.DeploymentID, &r.PromptTokens,
-		&r.CompletionTokens, &r.Cost, &r.Status, &r.LatencyMS, &r.TTFTMS, &r.HTTPStatus, &r.SessionID, &r.CacheReadTokens, &r.ReasoningTokens)
+		&r.CompletionTokens, &r.Cost, &r.Status, &r.LatencyMS, &r.TTFTMS, &r.HTTPStatus, &r.SessionID, &r.CacheReadTokens, &r.ReasoningTokens,
+		&r.ErrorCode, &r.Diagnostics)
 	return r, err
 }
 
