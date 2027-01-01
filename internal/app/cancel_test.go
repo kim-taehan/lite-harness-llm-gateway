@@ -57,17 +57,17 @@ func TestChat_ClientDisconnectCancelsUpstreamAndRecordsEstimate(t *testing.T) {
 		t.Fatal("클라이언트가 끊었는데 업스트림 호출이 취소되지 않았다")
 	}
 	var status, source string
-	var httpStatus, completion int
+	var httpStatus, prompt, completion int
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		err := pool.QueryRow(t.Context(), "SELECT status, usage_source, http_status, completion_tokens FROM request_log").Scan(&status, &source, &httpStatus, &completion)
+		err := pool.QueryRow(t.Context(), "SELECT status, usage_source, http_status, prompt_tokens, completion_tokens FROM request_log").Scan(&status, &source, &httpStatus, &prompt, &completion)
 		if err == nil || time.Now().After(deadline) {
 			break
 		}
 		<-time.After(20 * time.Millisecond)
 	}
-	if status != "cancelled" || source != "estimate" || httpStatus != 499 || completion == 0 {
-		t.Errorf("request_log = %s %s %d (완성 토큰 %d) — cancelled·estimate·499·받은 만큼의 추정이어야 한다", status, source, httpStatus, completion)
+	if status != "cancelled" || source != "estimate" || httpStatus != 499 || prompt == 0 || completion == 0 {
+		t.Errorf("request_log = %s %s %d (입력 %d 완성 %d) — cancelled·estimate·499·보내고 받은 만큼의 추정이어야 한다", status, source, httpStatus, prompt, completion)
 	}
 }
 

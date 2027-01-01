@@ -285,7 +285,7 @@ func totalsRow(m limits.Metrics) row {
 
 // keySpendRow 는 KeySpendActivityRow 다. metrics 는 litellm KeySpendMetrics 의 9칸이다
 func keySpendRow(token string, m limits.Metrics, c activityContext) row {
-	return row{"api_key": token, "metadata": c.keys[token], "metrics": usageCounts(m, row{"cache_read_input_tokens": 0, "cache_creation_input_tokens": 0})}
+	return row{"api_key": token, "metadata": c.keys[token], "metrics": usageCounts(m, nil)}
 }
 
 // byKey 는 기간 동안 키별 합계를 spend 내림차순(같으면 해시 순)으로 낸다

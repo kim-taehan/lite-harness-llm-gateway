@@ -216,6 +216,7 @@ function editModel(m, reload) {
   const perMillion = (v) => (v == null ? '' : +(v * 1e6).toFixed(6))
   const inputPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.input_cost_per_token), placeholder: t('models.priceMissing') })
   const outputPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.output_cost_per_token), placeholder: t('models.priceMissing') })
+  const cachedPrice = el('input', { type: 'number', min: '0', step: 'any', value: perMillion(info.cache_read_input_token_cost) })
 
   modal({
     title: m ? t('models.edit', { name: m.model_name }) : t('models.add'),
@@ -229,7 +230,8 @@ function editModel(m, reload) {
       effortsField,
       el('details', { open: info.input_cost_per_token != null },
         el('summary', {}, t('models.priceTitle')),
-        el('div', { class: 'row mt' }, field(t('models.inputPrice'), inputPrice), field(t('models.outputPrice'), outputPrice)))),
+        el('div', { class: 'row mt' }, field(t('models.inputPrice'), inputPrice), field(t('models.outputPrice'), outputPrice)),
+        field(t('models.cachedPrice'), cachedPrice, t('models.cachedPriceHint')))),
     actions: [
       { label: t('common.cancel') },
       {
@@ -245,6 +247,7 @@ function editModel(m, reload) {
             // 고르지 않았으면 키를 지운다(null). 그러면 데스크탑은 그 모델을 기본 강도로만 쓴다
             reasoning_effort_levels: reasoning.checked && efforts.length ? efforts : null,
             input_cost_per_token: toPerToken(inputPrice), output_cost_per_token: toPerToken(outputPrice),
+            cache_read_input_token_cost: toPerToken(cachedPrice),
           }
           const bodyFields = { model_name: name.value.trim(), litellm_params: litellmParams, model_info: modelInfo }
           if (m) await patch(`/model/${encodeURIComponent(m.model_info.id)}/update`, bodyFields)

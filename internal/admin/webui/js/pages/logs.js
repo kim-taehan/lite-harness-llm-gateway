@@ -124,6 +124,9 @@ async function showConversation(log, box) {
 
 function showDetail(log) {
   const firstToken = log.completionStartTime && log.startTime ? new Date(log.completionStartTime) - new Date(log.startTime) : null
+  const usage = log.metadata?.usage_object
+  // 내역은 있을 때만 보인다. 업스트림이 알려 주지 않으면 0 이라 "없음"과 구분되지 않는다
+  const withPart = (total, label, part) => (part ? `${formatNumber(total)} (${t(label, { n: formatNumber(part) })})` : formatNumber(total))
   const rows = [
     [t('logs.requestId'), el('span', { class: 'mono' }, log.request_id)],
     [t('logs.time'), formatDateTime(log.startTime)],
@@ -132,8 +135,8 @@ function showDetail(log) {
     [t('logs.key'), log.metadata?.user_api_key_alias || '—'],
     [t('logs.model'), `${log.model_group || ''} → ${log.model || ''}`],
     [t('common.status'), statusBadge(log)],
-    [t('logs.promptTokens'), formatNumber(log.prompt_tokens)],
-    [t('logs.completionTokens'), formatNumber(log.completion_tokens)],
+    [t('logs.promptTokens'), withPart(log.prompt_tokens, 'logs.cachedPart', usage?.prompt_tokens_details?.cached_tokens)],
+    [t('logs.completionTokens'), withPart(log.completion_tokens, 'logs.reasoningPart', usage?.completion_tokens_details?.reasoning_tokens)],
     [t('logs.latency'), `${formatNumber(log.request_duration_ms)} ms`],
     [t('logs.firstToken'), firstToken != null && firstToken >= 0 ? `${formatNumber(firstToken)} ms` : '—'],
   ]

@@ -39,6 +39,7 @@ func (q *UsageQuery) Activity(ctx context.Context, f ActivityFilter) ([]Activity
 	rows, err := q.db.Q(ctx).Query(ctx, `
 		SELECT to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), model, deployment_id, key_token, team_id, user_id,
 		       coalesce(sum(cost), 0)::float8, sum(prompt_tokens), sum(completion_tokens),
+		       sum(cache_read_tokens), sum(cache_creation_tokens),
 		       count(*) FILTER (WHERE status = 'success'), count(*) FILTER (WHERE status <> 'success'),
 		       coalesce(sum(latency_ms) FILTER (WHERE status = 'success'), 0), count(*) FILTER (WHERE status = 'success')
 		FROM request_log
@@ -56,7 +57,7 @@ func (q *UsageQuery) Activity(ctx context.Context, f ActivityFilter) ([]Activity
 		var a ActivityRow
 		m := &a.Metrics
 		err := row.Scan(&a.Date, &a.Model, &a.DeploymentID, &a.KeyToken, &a.TeamID, &a.UserID, &m.Spend, &m.PromptTokens, &m.CompletionTokens,
-			&m.SuccessfulRequests, &m.FailedRequests, &m.TotalResponseTimeMS, &m.TimedRequests)
+			&m.CacheReadTokens, &m.CacheCreationTokens, &m.SuccessfulRequests, &m.FailedRequests, &m.TotalResponseTimeMS, &m.TimedRequests)
 		return a, err
 	})
 }
@@ -102,12 +103,12 @@ var logSortColumns = map[string]string{
 }
 
 const logColumns = `request_id, created_at, key_token, user_id, team_id, model, deployment_id, prompt_tokens, completion_tokens,
-	cost::float8, status, latency_ms, ttft_ms, http_status, session_id`
+	cost::float8, status, latency_ms, ttft_ms, http_status, session_id, cache_read_tokens, reasoning_tokens`
 
 func scanLog(row pgx.CollectableRow) (LogRow, error) {
 	var r LogRow
 	err := row.Scan(&r.RequestID, &r.CreatedAt, &r.KeyToken, &r.UserID, &r.TeamID, &r.Model, &r.DeploymentID, &r.PromptTokens,
-		&r.CompletionTokens, &r.Cost, &r.Status, &r.LatencyMS, &r.TTFTMS, &r.HTTPStatus, &r.SessionID)
+		&r.CompletionTokens, &r.Cost, &r.Status, &r.LatencyMS, &r.TTFTMS, &r.HTTPStatus, &r.SessionID, &r.CacheReadTokens, &r.ReasoningTokens)
 	return r, err
 }
 
