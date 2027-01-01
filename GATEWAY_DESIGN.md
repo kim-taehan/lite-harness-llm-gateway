@@ -153,7 +153,7 @@ k8s 의 `terminationGracePeriodSeconds` 는 2번 대기 시간보다 길게 잡�
 | 6 | 업스트림 전달(5장). 첫 청크 전 실패는 재시도(기본 2회, 다른 배포 우선)·쿨다운·모델 폴백(`docs/failover.md`), 이후는 재시도 없음 | 업스트림 오류 / 503 / 429(모두 쿨다운) |
 | 7 | 응답 후 사용량을 채널에 넣는다 | 큐 초과 시 경고 후 버림 |
 
-타임아웃은 connect 5초 / read 300초(로컬 모델 생성은 느리다). 오류 모양은 4.3.
+타임아웃은 connect 5초 / 응답 헤더까지 300초(로컬 모델 생성은 느리다), 스트림 도중 침묵 600초(4.2). 오류 모양은 4.3.
 
 ### 4.1 모듈 사이 흐름
 
@@ -194,7 +194,10 @@ Claude Code 같은 Anthropic 클라이언트용이다. 인증(`x-api-key` 도 �
 - 정리는 `defer` 로 한다. 동시성 슬롯 반납과 부분 사용량 기록은 요청 ctx 가 이미 취소된 뒤에도 해야 하므로 `context.WithoutCancel(ctx)` 로 만든 ctx 로 한다(사용량 기록은 채널에 넣기만 하므로 ctx 가 필요 없다)
 - 부분 사용량: 업스트림 usage 청크를 받기 전에 끊겼으면 받은 청크로 추정하고 `usage_source=estimate` 로 남긴다. 상태는 499
 - 첫 청크 전 실패만 재시도·폴백한다(litellm 과 같은 규칙, 기본 2회, `docs/failover.md`). 첫 청크를 클라이언트에 보낸 뒤에는 재시도하지 않는다(응답이 섞인다)
-- 스트림 중간에 업스트림이 끊기면 OpenAI 형식 error 이벤트를 보내고 닫는다. `request_log` 상태는 error
+- 스트림 중간에 업스트림이 끊기면 오류 이벤트를 보내고 닫는다(`inference/streamend.go`). `request_log` 상태는 error 다. 종료 표시(`[DONE]`·`finish_reason`, Responses·Messages 의 종료 이벤트) 없이 연결만 정상으로 닫힌 것도 끊긴 것으로 본다. 모양은 litellm 과 같다: Chat 은 `data: {"error":…}`, Responses 는 `response.failed` 이벤트이고 둘 다 `[DONE]` 이 따른다. Messages 는 Anthropic `event: error` 다
+- 업스트림이 스트림 도중 600초 동안 아무것도 보내지 않으면 끊고 504(`upstream_stream_timeout`)로 끝낸다. 클라이언트가 느려서 못 읽는 시간은 세지 않는다. 멈춘 업스트림이 연결과 동시성 슬롯을 계속 붙잡지 않게 하려는 것이다
+- 업스트림이 스트림 안에서 알린 오류(`{"error":…}`, `response.failed`)는 그대로 넘기고 error 로 기록한다
+- **litellm 과 다른 점**: 모델이 스스로 끝냈는데(`stop`·`end_turn`·`response.completed`) 글·추론·도구 호출이 하나도 없는 스트림은 502(`upstream_empty_response`) 오류 이벤트로 끝낸다. 빈 200 을 받은 에이전트가 빈 턴을 저장하고 되풀이하기 때문이다. 길이 제한·필터로 끝났거나 요청에 `stop`·`stop_sequences` 가 있으면 빈 답이 정상일 수 있어 그대로 둔다
 
 ### 4.3 오류 모델
 
